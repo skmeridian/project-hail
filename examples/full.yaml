@@ -220,6 +220,10 @@ defaults:
     forbidden-paths:
       mode: required
       paths: ["**/*.pem"]
+    visual-approval:
+      mode: required
+      paths: ["docs/images/**", "docs/clips/**"]
+      check: "Render preview"
 
   markers:
     prefix: hail

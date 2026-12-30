@@ -1,23 +1,11 @@
 import { judgeChanges } from "../../config/siteSettings.js";
-import type { SiteProblemCode } from "../../config/siteSettings.js";
 import type { HailConfig } from "../../config/types.js";
 import type { SiteTreeRead, StoredSiteChange } from "../../core/siteTree.js";
 import type { JsonValue } from "../../core/types.js";
 import type { ForgePermission } from "../../forge/types.js";
-import type {
-  ChangeEntry,
-  ChangeMessage,
-  ChangeMessageReason,
-  OrderEntry,
-} from "../../web/changeMessage.js";
+import type { ChangeEntry, ChangeMessage, OrderEntry } from "../../web/changeMessage.js";
+import type { SiteRefusal } from "../../util/siteRefusal.js";
 import { changesOf } from "./siteConfig.js";
-
-/** Why a message of the website is not followed. A closed list; the website has the words for it. */
-export type SiteRefusal =
-  | (ChangeMessageReason | SiteProblemCode)
-  | ("not-allowed" | "unreadable" | "changed-meanwhile" | "no-rights" | "nothing")
-  /** Of an issue or pull request that was moved. */
-  | ("not-found" | "finished");
 
 /** What the person may do in a repository. `unread`: nobody could say. */
 export type SiteRights = ReadonlyMap<string, ForgePermission | "unread">;

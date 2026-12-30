@@ -1,4 +1,5 @@
 /** The issues in the answer of `hail status`, for people and for `--json`. Pure. */
+import { givenPlaceSentence } from "../../core/issueStatus.js";
 import type { IssueStatusEntry } from "../../core/issueStatusRead.js";
 import type { WhoActs } from "../../core/statusReasons.js";
 import { plain, time } from "./decisions.js";
@@ -40,6 +41,8 @@ export function issueJsonOf(entry: IssueStatusEntry): Record<string, unknown> {
     nextLookAt: status.nextLookAt,
     doing: status.doing,
     command: status.command,
+    place: facts.place ?? null,
+    order: facts.order ?? null,
     pullRequest: facts.pullNumber,
     parent: facts.parentIssue,
     part: facts.part,
@@ -51,6 +54,11 @@ export function issueJsonOf(entry: IssueStatusEntry): Record<string, unknown> {
     unknown: status.unknown,
   };
 }
+
+const placeText = ({ place, order }: IssueStatusEntry["facts"]): string =>
+  [place == null ? null : `Place in line: ${String(place)}.`, givenPlaceSentence(order)]
+    .filter((sentence) => sentence !== null)
+    .join(" ");
 
 function headline(entry: IssueStatusEntry): string {
   const { status } = entry;
@@ -72,6 +80,7 @@ export function issueTextOf(entry: IssueStatusEntry, now: Date, withHost = false
     status.since === null ? "" : `Since ${time(status.since)} (${spanOf(status.since, now)}). `;
   const move = status.command === null ? "" : `To move it, write ${status.command} on the issue.`;
   const lines = [`Issue ${nameOf(entry, withHost)}: ${headline(entry)}`, `${age}${move}`.trim()];
+  lines.push(placeText(facts));
   if (status.doing !== null) lines.push(`The agent now: ${status.doing}`);
   if (status.nextLookAt !== null) lines.push(`Hail looks again: ${time(status.nextLookAt)}`);
   if (facts.pullNumber !== null) lines.push(`Pull request: #${String(facts.pullNumber)}`);
@@ -106,7 +115,8 @@ export function issuesListText(
     const { state, since, command } = entry.status;
     const age = since === null ? "" : `, for ${spanOf(since, readAt)}`;
     const move = command === null ? "" : ` Write ${command} on the issue.`;
-    return `${nameOf(entry, withHost)}  ${state}${age}: ${headline(entry)}${move}\n`;
+    const place = placeText(entry.facts);
+    return `${nameOf(entry, withHost)}  ${state}${age}: ${headline(entry)}${place === "" ? "" : ` ${place}`}${move}\n`;
   });
   const states = [...counts].map(([state, count]) => `${String(count)} ${state}`).join(", ");
   const rest = total - rows.length;

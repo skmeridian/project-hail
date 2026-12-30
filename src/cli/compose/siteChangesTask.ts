@@ -8,7 +8,7 @@ import { readMessage } from "../../web/changeMessage.js";
 import { formatThreadKey } from "../../util/threadKey.js";
 import type { ChangeMessage, OrderEntry } from "../../web/changeMessage.js";
 import { judgeSiteMessage, revisionOf } from "./siteMessage.js";
-import type { SiteRefusal } from "./siteMessage.js";
+import type { SiteRefusal } from "../../util/siteRefusal.js";
 
 export const SITE_CHANGES_TASK_ID = "site.changes";
 export const SITE_CHANGES_EVERY_MS = 60_000;

@@ -254,9 +254,13 @@ hail gc --host-gone <name>
 - It removes no file. It only marks the rows released, except those that a live job or run uses. The next cleaning pass on the volume then treats the directories as leftovers, with the usual rules: only under this installation's marker, and only after `cleanup.orphan_grace`.
 - The log says who was given up and how many rows went (`gc.host-forgotten`).
 
+## Branches of builds
+
+Sometimes a build has pushed its branch and then gets no pull request, because the issue was changed or withdrawn. A day after such a build ended, a regular task deletes the branch, once an hour and only in `live` mode. It does so only when the branch still points at the very commit that Hail saved and no pull request, open or closed, comes from it. A branch that somebody pushed to is never touched.
+
 ## Log events
 
-`gc.release`, `gc.remove-path`, `gc.forget`, `gc.failed`, `gc.warning`, `gc.leases.unreadable`, `gc.runs.lost`, `gc.runs.failed`, `gc.maintenance.failed`, `gc.lock.lost`, `gc.host-forgotten`, `gc.done`, `process.orphan`, `cleanup.root-unmanaged`, `resource.release.failed`, `disk.blocked`, `disk.recovered`, `retention.table`.
+`build.branch-removed`, `build.branch-kept`, `build.branch-unread`, `gc.release`, `gc.remove-path`, `gc.forget`, `gc.failed`, `gc.warning`, `gc.leases.unreadable`, `gc.runs.lost`, `gc.runs.failed`, `gc.maintenance.failed`, `gc.lock.lost`, `gc.host-forgotten`, `gc.done`, `process.orphan`, `cleanup.root-unmanaged`, `resource.release.failed`, `disk.blocked`, `disk.recovered`, `retention.table`.
 
 ## Adding a new kind of resource
 

@@ -41,6 +41,7 @@ export const APPROVAL_WAITS: readonly string[] = [
   "approvals-missing",
   "rule-human-approvals",
   "rule-dependency-added-needs-approval",
+  "rule-visual-approval",
   "risky-change-unapproved",
   "build-unproven",
 ];
@@ -83,6 +84,7 @@ export function gateConfigForMerge(
       ...base.expiryMs,
       "checks-pending": config.checksWaitMs,
       "checks-missing": config.checksWaitMs,
+      "visual-check-pending": config.checksWaitMs,
       "external-pending": config.externalWaitMs,
       "mergeability-unknown": config.mergeabilityWaitMs,
     },

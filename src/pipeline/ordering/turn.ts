@@ -66,6 +66,7 @@ const SCANS = ["secrets-clean", "vulns-within-policy", "lost-base-changes"];
  */
 export const ENDS_BY_ITSELF: ReadonlySet<string> = new Set([
   ...["checks-pending", "checks-transient", "checks-wrong-head", "ci-scripts-pending"],
+  "visual-check-pending",
   ...["external-pending", "mergeability-unknown", "new-comments", "stale"],
   ...["build-proof-approver-unread", "risky-change-approver-unread", "risky-change-stale"],
   ...["rate-limited", "read-transient"],
@@ -86,6 +87,7 @@ export const ENDS_BY_ITSELF: ReadonlySet<string> = new Set([
 export const NEEDS_SOMEBODY: ReadonlySet<string> = new Set([
   ...["approvals-after-push", "approvals-missing", "build-proof-unread", "build-unproven"],
   ...["risky-change-unapproved"],
+  ...["visual-check-failed", "visual-check-empty"],
   ...["base-stacked", "checks-missing", "draft", "push-permission-unknown"],
   ...["base-drift-unknown", "checks-unreadable", "command-role-unread", "last-pusher-unknown"],
   ...["unreadable", ...SCANS.map((id) => `${id}-unreadable`)],

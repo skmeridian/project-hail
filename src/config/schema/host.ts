@@ -21,7 +21,7 @@ const websiteReaders = z
 
 /** Optional destinations and account-specific views for the status site. */
 export const website = z.strictObject({
-  /** What a person may change on the website. Nothing writes such a change yet. */
+  /** What a person may change on the website, and whether Hail follows signed requests from it. */
   changes: z
     .strictObject({
       enabled: z.boolean().default(false),
@@ -37,7 +37,7 @@ export const website = z.strictObject({
         )
         .max(2)
         .default([]),
-      /** Account ids of the people who may change something. They need rights on the code host as well. Nothing calls it yet. */
+      /** Account ids of people who may request a change. Their code-host rights are checked when it is applied. */
       accounts: z
         .array(z.string().regex(/^\d{1,20}$/u, "must be an account id of at most 20 digits"))
         .max(200)

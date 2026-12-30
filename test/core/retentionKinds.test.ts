@@ -37,6 +37,7 @@ const GOES: readonly string[] = [
   "base-loss-accepted",
   "base-loss-told",
   "base-seen",
+  "build.left-branch",
   "build.pull",
   "build.pull-changed",
   "build.pull-label",

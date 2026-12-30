@@ -139,6 +139,11 @@ export const RULE_SETTINGS = {
     /** Approvals by humans, of the current head commit, when a manifest changed. */
     approvals: z.int().min(1).max(20).default(1),
   }),
+  "visual-approval": z.strictObject({
+    paths: someGlobs,
+    approvals: z.int().min(1).max(20).default(1),
+    check: text.optional(),
+  }),
   "lockfile-only-change": z.strictObject({
     lockfiles: someGlobs.default([...RULE_LOCKFILES]),
     manifests: someGlobs.default([...RULE_MANIFESTS]),

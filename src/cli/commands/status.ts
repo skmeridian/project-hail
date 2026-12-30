@@ -1,3 +1,4 @@
+import { givenPlaceSentence } from "../../core/issueStatus.js";
 import { parseThreadKey } from "../../util/threadKey.js";
 import { plainVersion } from "../buildVersion.js";
 import { ENV_FILE, ENV_INLINE, loadConfig } from "../../config/load.js";
@@ -77,6 +78,7 @@ export function jsonOf({ facts, status }: StatusEntry): Record<string, unknown> 
     ...base,
     doing: status.doing,
     next: status.next,
+    order: facts.order ?? null,
     command: status.command,
     ...(status.defaultWord ? { commandNote: COMMAND_NOTE } : {}),
     head,
@@ -109,6 +111,7 @@ export function textOf({ facts, status }: StatusEntry, now: Date): string {
   if (status.defaultWord) lines.push(`(${COMMAND_NOTE})`);
   if (shadow === true) lines.push("Shadow mode: Hail changes nothing on the code host.");
   if (status.doing !== null) lines.push(`The agent now: ${status.doing}`);
+  lines.push(givenPlaceSentence(facts.order) ?? "");
   const on = status.refusedOn;
   if (on !== null) lines.push(`Since then ${time(on.at)}: ${on.sentence}`);
   const at = next?.at == null ? "" : `, due ${time(next.at)}`;

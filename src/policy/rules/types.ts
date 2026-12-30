@@ -3,12 +3,19 @@
  * facts the host has already read: no model call, no IO, no clock.
  */
 import type { z } from "zod";
-import type { ApprovalSummary, BotAccounts, ChangedFile, PullRequest } from "../../forge/types.js";
+import type {
+  ApprovalSummary,
+  BotAccounts,
+  ChangedFile,
+  CheckRun,
+  PullRequest,
+} from "../../forge/types.js";
 import type { ApproverRole } from "../../pipeline/types.js";
 import type { RuleId, RuleParams } from "./params.js";
 
 /** The facts a rule can ask for. A rule is evaluated only when every one it declares was read. */
-export type RuleNeed = "pr" | "labels" | "approval" | "approverRoles" | "files" | "commits";
+export type RuleNeed =
+  "pr" | "labels" | "approval" | "approverRoles" | "files" | "commits" | "checks";
 
 /** One commit of the pull request. `message` and `emails` are untrusted text. */
 export interface RuleCommit {
@@ -35,6 +42,7 @@ export interface RuleContext {
   readonly approverRoles: readonly ApproverRole[];
   readonly files: readonly ChangedFile[];
   readonly commits: readonly RuleCommit[];
+  readonly checks: readonly CheckRun[];
   /** Hail's own accounts and the other listed bots, for bots the forge does not flag. Always present. */
   readonly bots: BotAccounts;
 }
@@ -45,6 +53,8 @@ export interface RuleFinding {
   readonly message: string;
   /** Changed paths that are the evidence. Untrusted: quote and bound them before posting. */
   readonly paths?: readonly string[];
+  /** Something has to happen before the rule can be judged at all: its own reason, and how to stop for it. */
+  readonly before?: { readonly reason: string; readonly stop: "wait" | "park" };
 }
 
 /** A rule's answer when one part of a fact it was given could not be read, and that part decides. Never a finding. */
@@ -82,6 +92,11 @@ export interface RuleDefinition<Id extends RuleId = RuleId> {
   /** One line per parameter for the reference page: `name` and what it means. */
   readonly paramHelp: Readonly<Record<keyof RuleParams<Id> & string, string>>;
   readonly needs: readonly RuleNeed[];
+  /**
+   * The declared facts that decide nothing for these files. Such a fact is not
+   * given to `check`, and it may be unreadable. Absent: every fact is needed.
+   */
+  unneeded?(files: readonly ChangedFile[], params: RuleParams<Id>): readonly RuleNeed[];
   /** True when the fixer could address a finding by changing files. A rule about the title, labels, approvals or history is never fixable: agents do not touch those. */
   readonly fixable: boolean;
   readonly waivableBy: RuleWaivableBy;

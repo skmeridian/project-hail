@@ -162,6 +162,8 @@ const COMPOSED: Readonly<Record<string, readonly string[]>> = {
   // A rule of the repository: it cannot be read, or it waits for an approval.
   "`${id}-unreadable`": ["rule-linked-issue-unreadable"],
   id: ["rule-linked-issue"],
+  // What has to happen before a rule can be judged.
+  "first.before.reason": ["visual-check-pending", "visual-check-failed", "visual-check-empty"],
 };
 
 it("knows for every reason that waits whether a machine ends it or somebody has to", () => {

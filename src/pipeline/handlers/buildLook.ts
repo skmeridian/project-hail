@@ -13,8 +13,8 @@ import {
   formatIssueThreadKey,
   parseIssueThreadKey,
 } from "../../util/threadKey.js";
-import { decideLook, finished, UNREAD_LOOK_MS, wantsSlot } from "../build/decideLook.js";
-import type { BuildCause, LookDecision, PlanCause } from "../build/decideLook.js";
+import { decideLook, finished, placesOf, UNREAD_LOOK_MS, wantsSlot } from "../build/decideLook.js";
+import type { BuildCause, DecideLookInput, LookDecision, PlanCause } from "../build/decideLook.js";
 import { partsOfRound } from "../build/splitProgress.js";
 import type { PlanApproval } from "../build/concerns.js";
 import { decidePlan } from "../build/decidePlan.js";
@@ -1075,6 +1075,22 @@ async function followSplit(look: Look): Promise<Step> {
   return { kind: "done", summary: sentence, reason: code, followUps: [...next] };
 }
 
+/** Keeps the places in the line for whoever asks about them. Nothing is decided by them. */
+async function tellPlaces(
+  { scope, ctx }: Look,
+  input: DecideLookInput,
+  decision: LookDecision,
+): Promise<void> {
+  const starts = decision.kind === "plan" || decision.kind === "build";
+  const places = placesOf(input, starts ? scope.key.issue : null);
+  if (places === null) return;
+  try {
+    await scope.planning.items.savePlaces(scope.key, places);
+  } catch (error) {
+    ctx.log.event("build.places-unsaved.warn", { error: classifyError(error).retryClass });
+  }
+}
+
 /** Decides and carries out until the job is over. */
 async function visit(look: Look): Promise<OutcomeWithFollowUps> {
   const { scope, ctx } = look;
@@ -1104,6 +1120,7 @@ async function visit(look: Look): Promise<OutcomeWithFollowUps> {
       });
       return { kind: "done", summary: `shadow: ${decision.sentence}`, reason: decision.code };
     }
+    await tellPlaces(look, question.input, decision);
     const step =
       row?.state === "split" && decision.kind === "keep"
         ? await followSplit(look)

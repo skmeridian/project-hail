@@ -4,7 +4,7 @@
 
 **Allowed dependencies:** none inside this repository, and no third-party libraries. No IO.
 
-A helper belongs here only if it has no knowledge of code hosts, agents, the database or configuration. The one exception is `mentions.ts`: the configuration check and the notices must judge a name by the same table, and `config` may not import `forge`.
+A helper belongs here only if it has no knowledge of code hosts, agents or the database. `mentions.ts` and the site setting and refusal lists are shared closed contracts: configuration and web wire checks must use the same table, and `web` may import only `core` and `util`.
 
 | File                 | What it provides                                                                            |
 | -------------------- | ------------------------------------------------------------------------------------------- |
@@ -27,4 +27,6 @@ A helper belongs here only if it has no knowledge of code hosts, agents, the dat
 | `testPaths.ts`       | Default globs for test files and for what decides which tests run                           |
 | `reviewStages.ts`    | The one rule for "is a review required?" and "is this merge unreviewed?"                    |
 | `readBack.ts`        | When a comment that two spaced reads did not find counts as never posted                    |
+| `siteSettingList.ts` | The closed set of settings the website can change                                           |
+| `siteRefusal.ts`     | Closed refusal reasons shared by the configuration judge and website wire                   |
 | `sendCheck.ts`       | Carries a job's checks to each write: asked before it waits and again before it leaves      |

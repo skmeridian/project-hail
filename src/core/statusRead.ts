@@ -143,6 +143,7 @@ export async function countLongOff(db: Pick<Db, "query">, seconds: number): Prom
 const READ = `
 SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
     'threadKey', t.thread_key, 'repo', t.repo, 'number', t.pr, 'head', t.head_sha,
+    'order', CASE WHEN t.order_kind IS NOT NULL THEN jsonb_build_object('kind', t.order_kind, 'position', t.order_position) END,
     'closedAt', t.closed_at, 'shadow', o.shadow, 'optedInAt', o.opted_in_at,
     'job', (SELECT jsonb_build_object('kind', j.kind, 'claimed', j.state = 'claimed',
         'since', CASE j.state WHEN 'claimed' THEN j.claimed_at ELSE j.created_at END,

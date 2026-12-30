@@ -253,16 +253,7 @@ function turn(input: DecideLookInput, issue: number): LookDecision | null {
     return unreadWait(input, "build-rank-unread", "The place of the issue could not be read.");
   // One that is ready has its place already, so the others that are ready do not take it away.
   const placed = input.row?.state === "ready";
-  const ranked = rankBuilds(
-    input.rows.flatMap((item) =>
-      item.rank !== null &&
-      (item.row.issue === issue ||
-        (wantsSlot(item, input.now) && (!placed || mayGoFirst(item, input))))
-        ? [item.rank]
-        : [],
-    ),
-    input.order,
-  );
+  const ranked = lineOf(input, issue, placed);
   const mine = ranked.find(({ number }) => number === issue);
   if (input.row?.state !== "ready" && own?.rank?.waitsFor?.unseen === true)
     return unreadWait(
@@ -293,6 +284,41 @@ function turn(input: DecideLookInput, issue: number): LookDecision | null {
     building: input.slotTaken,
   });
   return room.start ? null : say("wait", "build-no-room", room.reason);
+}
+
+/**
+ * Those that want a slot, in the order of the line. `issue` belongs to it in
+ * any case. `overtaking`: only those that may still go before one that is ready.
+ */
+function lineOf(input: DecideLookInput, issue: number | null, overtaking: boolean) {
+  return rankBuilds(
+    input.rows.flatMap((item) =>
+      item.rank !== null &&
+      (item.row.issue === issue ||
+        (wantsSlot(item, input.now) && (!overtaking || mayGoFirst(item, input))))
+        ? [item.rank]
+        : [],
+    ),
+    input.order,
+  );
+}
+
+/**
+ * The place of each issue that could start, counted from 1. Null as long as
+ * the rank of one of them is not known: its place could be anywhere.
+ *
+ * @param leaving the issue whose work starts now, so that it waits no more.
+ */
+export function placesOf(
+  input: DecideLookInput,
+  leaving: number | null,
+): ReadonlyMap<number, number> | null {
+  const unread = ({ row, rank }: LookRow): boolean => rank === null && row.issue !== leaving;
+  if (input.rows.some((item) => unread(item) && wantsSlot(item, input.now))) return null;
+  const waiting = lineOf(input, null, false).filter(
+    ({ startable, number }) => startable && number !== leaving,
+  );
+  return new Map(waiting.map(({ number }, index) => [number, index + 1]));
 }
 
 /**

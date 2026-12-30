@@ -4,6 +4,6 @@
   "wired": "no",
   "date": "2026-12-29",
   "evidence": ["test/web/changeMessage.test.ts", "test/core/siteChanges.dbtest.ts"],
-  "limits": "The website does not send any yet.",
+  "limits": "No page of the website sends any yet.",
   "covers": []
 }

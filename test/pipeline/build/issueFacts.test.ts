@@ -211,6 +211,7 @@ describe("issueFacts", () => {
         resultAt: null,
         resultFacts: null,
         placeWaitAt: null,
+        place: null,
         badAnswers: 0,
         planTurn: null,
         turnsBegun: 0,

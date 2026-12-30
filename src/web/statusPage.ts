@@ -40,7 +40,10 @@ function section(
   now: Date,
   complete: boolean,
 ): Markup | null {
-  const own = entries.filter(({ state }) => STATES[state][0] === group);
+  const own = entries
+    .filter(({ state }) => STATES[state][0] === group)
+    // Those with a place come first, in that order; the others stay as they are.
+    .sort((a, b) => (group === "line" ? (a.place ?? Infinity) - (b.place ?? Infinity) || 0 : 0));
   if (own.length === 0 && group !== "person") return null;
   const list =
     own.length === 0

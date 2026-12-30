@@ -526,6 +526,11 @@ const MAINTAINER: Readonly<Record<string, string>> = {
     "Hail could not read whether an account may approve what the build has not proven.",
   "rule-dependency-added-needs-approval":
     "A dependency changed. Somebody other than the author who may approve merges has to approve this commit.",
+  "rule-visual-approval":
+    "A person has to look at this change. Somebody other than the author who may approve merges approves this commit.",
+  "visual-check-pending": "The check that makes what a person has to look at has not finished yet.",
+  "visual-check-failed": "The check that makes what a person has to look at did not succeed.",
+  "visual-check-empty": "The check that makes what a person has to look at was left out.",
   "rule-human-approvals":
     "This commit lacks approvals. Somebody other than the author who may approve merges has to give them.",
   "rule-required-labels": "A label that this repository asks for is missing.",
@@ -658,7 +663,12 @@ export const CONDITIONS: readonly string[] = [
     "risky-change-approved",
   ],
   ...["risky-changes-approved", "rule-branch-naming", "rule-changelog-fragment-required"],
-  ...["rule-commit-signoff", "rule-conventional-title", "rule-dependency-added-needs-approval"],
+  ...[
+    "rule-commit-signoff",
+    "rule-conventional-title",
+    "rule-dependency-added-needs-approval",
+    "rule-visual-approval",
+  ],
   ...["rule-description-not-empty", "rule-forbidden-paths", "rule-human-approvals"],
   ...["rule-linked-issue", "rule-lockfile-only-change", "rule-no-new-skip-markers"],
   ...["rule-required-labels", "rule-tests-changed-with-source", "secrets-clean", "settled"],

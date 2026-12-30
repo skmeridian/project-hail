@@ -14,7 +14,7 @@ import type { WhoActs } from "./statusReasons.js";
 import { SILENT_WORKER_MS, STATUS_STATES } from "./status.js";
 import type { StatusState } from "./status.js";
 import { ISSUE_STATUS_STATES } from "./issueStatus.js";
-import type { IssueStatusState } from "./issueStatus.js";
+import type { GivenPlace, IssueStatusState } from "./issueStatus.js";
 import type { StatusList } from "./statusRead.js";
 import { MOST_RUNS, plainName } from "./workRuns.js";
 import type { StatusHealth } from "./statusHealth.js";
@@ -24,6 +24,8 @@ import { formatIssueThreadKey } from "../util/threadKey.js";
 export interface SnapshotEntry {
   readonly repository: string;
   readonly number: number;
+  readonly place: number | null;
+  readonly order: GivenPlace | null;
   readonly state: StatusState | IssueStatusState;
   readonly who: WhoActs;
   readonly cause: string;
@@ -174,6 +176,8 @@ export function snapshotOf(list: StatusList, options: SnapshotOptions): StatusSn
   const prEntries = list.entries.slice(0, most).map(({ facts, status }): SnapshotEntry => ({
     repository: facts.repo,
     number: facts.number,
+    place: null,
+    order: facts.order ?? null,
     state: status.state,
     who: status.who,
     cause:
@@ -202,6 +206,8 @@ export function snapshotOf(list: StatusList, options: SnapshotOptions): StatusSn
   const issueEntries = list.issues.slice(0, most).map(({ facts, status }): SnapshotEntry => ({
     repository: facts.repo,
     number: facts.issue,
+    place: facts.place ?? null,
+    order: facts.order ?? null,
     state: status.state,
     who: status.who,
     cause:

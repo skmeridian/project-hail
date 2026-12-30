@@ -82,6 +82,7 @@ const SNAPSHOT_NEEDS = [
   "labels",
   "approval",
   "approverRoles",
+  "checks",
 ] as const satisfies readonly SnapshotField[];
 
 type Judged =
@@ -136,8 +137,12 @@ function judge(
     approverRoles: snapshot.approverRoles,
     files: facts.files,
     commits: facts.commits,
+    checks: snapshot.checks,
   };
+  const spare =
+    facts.files.ok && !stale ? (rule.unneeded?.(facts.files.value, params as never) ?? []) : [];
   for (const need of rule.needs) {
+    if (spare.includes(need)) continue;
     const source = sources[need];
     const hostRead = need === "files" || need === "commits";
     if (!source.ok) return notRead(source, need);
@@ -145,7 +150,7 @@ function judge(
     Object.assign(values, { [need]: source.value });
   }
   try {
-    const outcome = evaluateRule(rule.id, params, values);
+    const outcome = evaluateRule(rule.id, params, values, spare);
     if (outcome.kind === "unreadable") {
       return { kind: "unreadable", rateLimited: false, what: outcome.missing.join(", ") };
     }
@@ -172,7 +177,13 @@ function requiredPredicate(
   });
   return {
     id,
-    inputs: ["pr", ...SNAPSHOT_NEEDS.filter((need) => need !== "pr" && rule.needs.includes(need))],
+    // A rule that can do without some facts is asked even when those cannot be read.
+    inputs: [
+      "pr",
+      ...SNAPSHOT_NEEDS.filter(
+        (need) => need !== "pr" && rule.unneeded === undefined && rule.needs.includes(need),
+      ),
+    ],
     onUnreadable: "wait",
     onFail: waits ? "park" : "refuse",
     recheckAtMerge: true,
@@ -201,6 +212,8 @@ function requiredPredicate(
           const [first, ...rest] = judged.findings;
           const more = rest.length === 0 ? "" : ` (and ${String(rest.length)} more)`;
           const message = `${rule.notice.what} ${first?.message ?? ""}${more}`.trim();
+          if (first?.before !== undefined)
+            return block(first.before.reason, message, first.before.stop);
           if (!waits) return block(id, message, "refuse");
           const paths = judged.findings.flatMap((finding) => finding.paths ?? []);
           const ask = { id, ...(paths.length === 0 ? {} : { paths }) };
@@ -229,6 +242,7 @@ function advisoryPredicate(
     advise(snapshot) {
       const judged = judge(rule, params, facts, snapshot);
       if (judged.kind !== "findings" || !snapshot.pr.ok) return null;
+      if (judged.findings.some(({ before }) => before?.stop === "wait")) return null;
       return {
         rule: rule.id,
         reason: id,

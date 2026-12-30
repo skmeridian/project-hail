@@ -33,7 +33,7 @@ For one pull request or issue, in this order, the first two lines short enough f
 
 For more than one, a table: pull request, state, who must act, cause, since when. Take the numbers from `total` and `counts`, never by counting lines; when `shown` is smaller than `total`, say so.
 
-Issues stand in `issues`, with their own `issueTotal` and `issueCounts`. Give them a table of their own with the same columns. `nextLookAt` is when Hail looks again by itself, `pullRequest` the one it opened, `parts` the issues that a big one was split into, and `waitsFor` the part in front. A `command` such as an answer or an approval is written on the issue. The place in the line is not in the answer: say so when somebody asks for it.
+Issues stand in `issues`, with their own `issueTotal` and `issueCounts`. Give them a table of their own with the same columns. `nextLookAt` is when Hail looks again by itself, `pullRequest` the one it opened, `parts` the issues that a big one was split into, and `waitsFor` the part in front. A `command` such as an answer or an approval is written on the issue. `place` is its place in the line when Hail last chose what comes next, and null when it has none yet; `order` is what a person gave it.
 
 | Question                      | Look at                                                                                                                                                             |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

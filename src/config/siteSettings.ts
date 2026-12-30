@@ -8,6 +8,7 @@ import type { FailoverEntry } from "./seats.js";
 import { SITE_SETTINGS, siteSetting } from "./siteSettingList.js";
 import type { SiteSettingKind } from "./siteSettingList.js";
 import type { HailConfig, RepoConfig } from "./types.js";
+import type { SITE_PROBLEMS } from "../util/siteRefusal.js";
 
 /** One value that a person set on the website. It lies on top of the file. */
 export interface SiteChange {
@@ -21,21 +22,7 @@ export interface SiteChange {
   readonly until: Date | null;
 }
 
-export type SiteProblemCode =
-  /** The file alone is not valid, or does not allow changes. */
-  | "file"
-  | "off"
-  /** The change is not one that can be made. */
-  | "path"
-  | "repository"
-  | "twice"
-  | "value"
-  /** The file does not let the website go this far. */
-  | "limit"
-  | "loosens"
-  | "model"
-  /** With the changes, the configuration is not valid any more. */
-  | "conflict";
+export type SiteProblemCode = (typeof SITE_PROBLEMS)[number];
 
 export interface SiteProblem {
   readonly code: SiteProblemCode;

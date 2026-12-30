@@ -39,6 +39,8 @@ Hail logs structured events, one JSON object per line, to standard output. Stand
 
 `site.change.applied` and `site.change.refused` tell of a change from the website: its id, the reason, the names of the settings and the revision, never a value. `site.order.applied` names the issues and pull requests that a person moved in the line; `site.change.repository-unread` means that such a move waits because the code host did not answer. `site.change.file-unreadable`: the configuration file cannot be used now, so no change was looked at. `site.change.rights-unread`: the code host did not say what the person may do; the change waits.
 
+`site.changes.unread` means the site accepted and stored a report but could not read its waiting signed changes to include in the answer. The sender can retrieve them with a later accepted report.
+
 **An entry that does not leave the merge queue** after a hold or a stop can still merge. Where Hail may post, a notice says so on the pull request. After withdrawn consent and in shadow mode it posts nothing, so the operator has to see it: each look that finds the entry is counted in `hail_merge_queue_not_left_total` with the `reason` (`hold`, `no-consent`, `shadow`, `kill-switch` and others), and logged as `merge.held` or `merge.queue_left.warn` with the pull request. The example alert `HailMergeQueueNotLeft` fires on the third look within 20 minutes. Then take the pull request out of the queue on the code host.
 | `hail_queue_checks_taken_back_total` | counter | `reason` | Times Hail set its own check on a merge queue's commit from success back to pending, by what was in the way. |
 

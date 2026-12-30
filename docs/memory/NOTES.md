@@ -1,5 +1,27 @@
 # Working notes
 
+## 2026-12-29: Branches that builds left behind
+
+- `build.left-branches` runs every hour where Hail may write. The saved commit is the proof that a branch is Hail's own: it left the machine only by Hail's push. What became of each branch is the effect `build.left-branch`.
+
+## 2026-12-29: Status reports describe website settings and change outcomes
+
+- `src/cli/compose/siteFacts.ts` builds the block `changes` of the report, only with `website.changes.enabled`. A block that the website would refuse is left out and named, so the report itself always goes.
+- The site hands a change out until a report says that Hail has it, for one hour at most, and keeps it for 30 days as the history. Not tried at Cloudflare.
+
+## 2026-12-29: Optional visual approval rule
+
+- `visual-approval` is off by default. It asks for the approval of the exact head, and with `check` only after that check has succeeded there. A later wish: keep the approval over a commit that touches no such file.
+
+## 2026-12-29: The place in the issue line is stored and told
+
+- A live look saves the places of all issues that could start, each time it read the rank of every one of them. That is when it chooses what comes next, so the places age while an issue is worked on. After the upgrade `reader.sql` has to be run once more.
+
+## 2026-12-29: Signed website changes can travel with a status report
+
+- The site returns up to 20 waiting messages with an accepted report; the sender checks only their outer form and hands them over through `hail_site.keep` using the `hail_publisher` role. The Cloudflare switch is `HAIL_WEBSITE_CHANGES=on`.
+- Durable Object rows expire after 24 hours. No website page creates changes yet, and this transport has not been tried on Cloudflare.
+
 ## 2026-12-29: The status site has a health page
 
 - `/health` shows the worker and shared health facts in plain words, links back to the start page, and says when health was not included in a report.

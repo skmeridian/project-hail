@@ -32,6 +32,8 @@ import {
   issuePollRows,
 } from "../../pipeline/poll/index.js";
 import { createPgBuildItemStore } from "../../core/buildItemsPg.js";
+import { PgLeftBranches } from "../../core/leftBranches.js";
+import { createLeftBranchesTask } from "../../pipeline/handlers/leftBranches.js";
 import {
   CLEAR_LOOK_EVERY_MS,
   clearToMerge,
@@ -419,6 +421,7 @@ export async function runScheduled(
     ...holdReminderTasksOf(config, base),
     ...clearLookTasksOf(config, base),
     ...buildLookTasksOf(config, base),
+    ...leftBranchTasksOf(config, base),
     ...eventArrivalTasksOf(config, base),
     ...issuePollTasksOf(config, base).map(({ task }) => task),
     retentionTaskOf(config, base),
@@ -426,6 +429,15 @@ export async function runScheduled(
 }
 
 const HOUR_MS = 60 * 60_000;
+
+/** Wherever Hail may write, also where building was switched off since. */
+export function leftBranchTasksOf(config: HailConfig, { forges, db }: TaskBase): TickTask[] {
+  const modeOf = writeModeFor(config);
+  const repos = servedRefs(config).filter((ref) => modeOf(ref) === "live");
+  if (repos.length === 0) return [];
+  const store = new PgLeftBranches(db);
+  return [createLeftBranchesTask({ repos, store, hostOf: (forgeId) => forges.get(forgeId) })];
+}
 
 /** Of the code hosts that send events and tell what became of them: today GitHub with an App. */
 export function eventArrivalTasksOf(config: HailConfig, { forges, db, log }: TaskBase): TickTask[] {
@@ -473,6 +485,7 @@ export function dueTasksOf(
     ...holdReminderTasksOf(config, base).map((task) => ({ task, everyMs: HOUR_MS })),
     ...clearLookTasksOf(config, base).map((task) => ({ task, everyMs: CLEAR_LOOK_EVERY_MS })),
     ...buildLookTasksOf(config, base).map((task) => ({ task, everyMs: BUILD_LOOK_EVERY_MS })),
+    ...leftBranchTasksOf(config, base).map((task) => ({ task, everyMs: HOUR_MS })),
     ...eventArrivalTasksOf(config, base).map((task) => ({ task, everyMs: EVENT_ARRIVAL_EVERY_MS })),
     ...issuePollTasksOf(config, base),
     { task: retentionTaskOf(config, base), everyMs: HOUR_MS },

@@ -16,6 +16,7 @@ const REQUIRED: Readonly<Record<string, unknown>> = {
   "required-labels": { labels: ["ready"] },
   "branch-naming": { patterns: ["feature/*"] },
   "forbidden-paths": { paths: ["infra/**"] },
+  "visual-approval": { paths: ["images/**"] },
 };
 
 const ALL: Required<RuleFactValues> = {
@@ -26,6 +27,7 @@ const ALL: Required<RuleFactValues> = {
   approverRoles: [],
   files: [],
   commits: [],
+  checks: [],
 };
 
 describe("the rules catalogue", () => {

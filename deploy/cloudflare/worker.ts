@@ -3,7 +3,8 @@ import { APP_MAX_BYTES, APP_ROUTES } from "../../src/web/appRoutes.js";
 import { createSite } from "../../src/web/site.js";
 import type { SiteRequest, SiteSettings, Stored } from "../../src/web/site.js";
 import { MAX_BYTES } from "../../src/web/wire.js";
-import type { Envelope } from "../../src/web/wire.js";
+import type { WaitingChange } from "../../src/web/changeAnswer.js";
+import type { Envelope, SiteFacts } from "../../src/web/wire.js";
 import { viewFor } from "../../src/web/receive.js";
 import { STATUS_PAGE_CSP } from "../../src/web/statusPageStyle.js";
 import {
@@ -112,6 +113,9 @@ export class HailSiteStore {
     this.state.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS site_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, used_at INTEGER NOT NULL)",
     );
+    this.state.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS change (id TEXT PRIMARY KEY, account TEXT NOT NULL, at INTEGER NOT NULL, raw TEXT NOT NULL, signature TEXT NOT NULL, before TEXT, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT, settled_at INTEGER)",
+    );
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -157,6 +161,32 @@ export class HailSiteStore {
           }
           return choice.result;
         }),
+      ...(this.env.HAIL_WEBSITE_CHANGES === "on"
+        ? {
+            changes: {
+              heard: (results: SiteFacts["results"]): Promise<void> =>
+                this.state.storage.transaction(() => {
+                  for (const { id, state, reason, at } of results)
+                    this.state.storage.sql.exec(
+                      // An end stays: no later report can take it back.
+                      `UPDATE change SET state = ?, reason = ?, settled_at = ?
+                        WHERE id = ? AND (state = 'waiting' OR (state = 'received' AND ? <> 'received'))`,
+                      ...[state, reason, state === "received" ? null : at.getTime(), id, state],
+                    );
+                  return Promise.resolve();
+                }),
+              waiting: (now: Date): Promise<readonly WaitingChange[]> =>
+                Promise.resolve(
+                  this.state.storage.sql
+                    .exec(
+                      "SELECT id, raw, signature FROM change WHERE state = 'waiting' AND at > ? ORDER BY at, id LIMIT 20",
+                      now.getTime() - 60 * 60_000,
+                    )
+                    .toArray() as readonly WaitingChange[],
+                ),
+            },
+          }
+        : {}),
       useOnce: (key: string, untilMs: number) =>
         this.state.storage.transaction(async () => {
           const { sql } = this.state.storage;
@@ -217,6 +247,10 @@ export class HailSiteStore {
           Date.now() - new Date(report.arrivedAt).getTime() >= 24 * 60 * 60_000
         )
           await this.state.storage.delete("report");
+        this.state.storage.sql.exec(
+          "DELETE FROM change WHERE at <= ?",
+          Date.now() - 30 * 24 * 60 * 60_000,
+        );
         const keys = this.state.storage.sql.exec("SELECT key, value FROM site_state").toArray();
         for (const item of keys) {
           if (
@@ -273,6 +307,10 @@ export class HailSiteStore {
     const report = await this.state.storage.get<StoredWire>("report");
     if (report !== undefined)
       deadlines.push(new Date(report.arrivedAt).getTime() + 24 * 60 * 60_000);
+    for (const item of this.state.storage.sql.exec("SELECT MIN(at) AS at FROM change").toArray()) {
+      if (typeof item === "object" && item !== null && "at" in item && item.at !== null)
+        deadlines.push(Number(item.at) + 30 * 24 * 60 * 60_000);
+    }
     for (const item of this.state.storage.sql.exec("SELECT value FROM site_state").toArray()) {
       if (
         typeof item === "object" &&

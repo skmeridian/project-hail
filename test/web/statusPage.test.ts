@@ -13,6 +13,8 @@ const after = (minutes: number): Date => new Date(AT.getTime() + minutes * 60_00
 
 const ENTRY: SnapshotEntry = {
   ...{ kind: "pull-request", repository: "octo-org/widgets", number: 9, state: "needs-you" },
+  place: null,
+  order: null,
   ...{ who: "maintainer", cause: "A fixed sentence.", code: null, assumed: false },
   ...{
     since: after(-1500),

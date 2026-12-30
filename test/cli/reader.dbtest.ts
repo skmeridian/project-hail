@@ -9,6 +9,7 @@ import { systemClock } from "../../src/cli/compose/runtime.js";
 import { EXIT_OK, runCli } from "../../src/cli/run.js";
 import { parseConfig } from "../../src/config/parse.js";
 import { READER_SQL } from "../../scripts/reader-codes.js";
+import { readerSql } from "./readerSql.js";
 import { connectDb } from "../../src/core/db.js";
 import type { Db } from "../../src/core/db.js";
 import { STATUS_CODES, explainReason } from "../../src/core/statusReasons.js";
@@ -26,27 +27,27 @@ const KEY = "octo-org/widgets#12";
 const MAIL = ["alice", "example.test"].join("@");
 const HIDDEN = `Text that nobody may read. ${MAIL} /home/runner/hail`;
 
-/** The file as shipped, with names of this test run: roles and schemas are shared by the whole server. */
-async function readerSql(role: string, schema: string): Promise<string> {
-  const file = await readFile(READER_SQL, "utf8");
-  return file
-    .replaceAll("hail_reader", role)
-    .replaceAll("hail_read.", `${schema}.`)
-    .replaceAll(/\bhail_read\b/gu, schema);
-}
-
 describe("the reader account", () => {
   const id = randomBytes(5).toString("hex");
-  const [role, views, login] = [`hail_reader_${id}`, `hail_read_${id}`, `status_${id}`];
+  const [role, publisherRole, views, login, publisherLogin] = [
+    `hail_reader_${id}`,
+    `hail_publisher_${id}`,
+    `hail_read_${id}`,
+    `status_${id}`,
+    `publish_${id}`,
+  ];
   let scratch: TestDb;
   let reader: Db;
   let url: string;
   before(async () => {
     scratch = await openTestDb();
-    const sql = await readerSql(role, views);
+    const sql = await readerSql(role, publisherRole, views);
     await scratch.db.query(sql);
     await scratch.db.query(sql);
     await scratch.db.query(`CREATE ROLE ${login} LOGIN PASSWORD '${id}' IN ROLE ${role}`);
+    await scratch.db.query(
+      `CREATE ROLE ${publisherLogin} LOGIN PASSWORD '${id}' IN ROLE ${publisherRole}`,
+    );
     const own = new URL(testDatabaseUrl());
     [own.username, own.password] = [login, id];
     url = own.href;
@@ -54,7 +55,9 @@ describe("the reader account", () => {
   });
   after(async () => {
     await reader.close();
-    await scratch.db.query(`DROP SCHEMA ${views} CASCADE; DROP ROLE ${login}; DROP ROLE ${role}`);
+    await scratch.db.query(
+      `DROP SCHEMA ${views} CASCADE; DROP SCHEMA ${views}_site CASCADE; DROP ROLE ${login}; DROP ROLE ${publisherLogin}; DROP ROLE ${publisherRole}; DROP ROLE ${role}`,
+    );
     await scratch.close();
   });
 
@@ -84,6 +87,69 @@ describe("the reader account", () => {
       await assert.rejects(reader.query(`DELETE FROM ${view}`), { code: /42501|55000/u }, view);
     }
     await assert.rejects(reader.query(`CREATE TABLE ${views}.mine (a int)`), { code: "42501" });
+  });
+
+  it("lets only the publisher use keep, once per id and up to two hundred waiting rows", async () => {
+    const own = new URL(testDatabaseUrl());
+    [own.username, own.password] = [publisherLogin, id];
+    const publisher = connectDb({ connectionString: own.href, schema: views, maxConnections: 1 });
+    try {
+      await assert.rejects(
+        reader.query(
+          `SELECT ${views}_site.keep('123e4567-e89b-42d3-a456-426614174000'::uuid, 'x', 'x')`,
+        ),
+      );
+      const changeId = "123e4567-e89b-42d3-a456-426614174000";
+      const kept = await publisher.query<{ keep: boolean }>(
+        `SELECT ${views}_site.keep($1::uuid, $2, $3) AS keep`,
+        [changeId, "signed but opaque", "a".repeat(86)],
+      );
+      assert.equal(kept.rows[0]?.keep, true);
+      const duplicate = await publisher.query<{ keep: boolean }>(
+        `SELECT ${views}_site.keep($1::uuid, $2, $3) AS keep`,
+        [changeId, "other", "a".repeat(86)],
+      );
+      assert.equal(duplicate.rows[0]?.keep, false);
+      await scratch.db.query(
+        'INSERT INTO runtime_config (key, value) VALUES (\'site.settings\', \'{"version":1,"revision":3,"changes":[]}\'::jsonb)',
+      );
+      const tree = await publisher.query<{ key: string; value: unknown }>(
+        `SELECT key, value FROM ${views}_site.runtime_config`,
+      );
+      assert.deepEqual(
+        tree.rows.map(({ key }) => key),
+        ["site.settings"],
+      );
+      assert.equal((tree.rows[0]?.value as { revision?: number }).revision, 3);
+      const outcomes = await publisher.query(`SELECT * FROM ${views}_site.site_change`);
+      assert.deepEqual(
+        Object.keys(outcomes.rows[0] ?? {}).sort(),
+        ["id", "state", "reason", "received_at", "settled_at"].sort(),
+      );
+      await assert.rejects(reader.query(`SELECT * FROM ${views}_site.runtime_config`));
+      await assert.rejects(reader.query(`SELECT * FROM ${views}_site.site_change`));
+      await assert.rejects(publisher.query(`SELECT * FROM ${scratch.schema}.site_change`));
+      await assert.rejects(
+        publisher.query(
+          `INSERT INTO ${scratch.schema}.site_change (id, raw, signature) VALUES ('123e4567-e89b-42d3-a456-999999999998', 'x', 'x')`,
+        ),
+      );
+      for (let index = 1; index < 200; index += 1) {
+        const next = `123e4567-e89b-42d3-a456-${String(index).padStart(12, "0")}`;
+        await publisher.query(`SELECT ${views}_site.keep($1::uuid, $2, $3)`, [
+          next,
+          "opaque",
+          "a".repeat(86),
+        ]);
+      }
+      const overflow = await publisher.query<{ keep: boolean }>(
+        `SELECT ${views}_site.keep($1::uuid, $2, $3) AS keep`,
+        ["123e4567-e89b-42d3-a456-999999999999", "opaque", "a".repeat(86)],
+      );
+      assert.equal(overflow.rows[0]?.keep, false);
+    } finally {
+      await publisher.close();
+    }
   });
 
   it("holds no hidden text in any view, and hail status answers the same with it", async () => {
@@ -193,6 +259,20 @@ describe("the reader account", () => {
        VALUES ('main', '4711', 'octo-org/widgets', 12, 'waiting', $1, $1, $2::jsonb, $2::jsonb, $1, $1, $3::jsonb)`,
       ...[HIDDEN, JSON.stringify({ text: HIDDEN })],
       JSON.stringify([{ number: 1, round: 1, issue: HIDDEN, title: HIDDEN, done: false }]),
+    );
+    await run("UPDATE build_item SET place = 4 WHERE issue = 12");
+    await run(
+      "UPDATE thread SET order_kind = 'position', order_position = 2, ordered_by = '17', ordered_at = now() WHERE thread_key = $1",
+      KEY,
+    );
+    assert.deepEqual(
+      (await reader.query(`SELECT place, order_kind, order_position FROM ${views}.build_item`))
+        .rows,
+      [{ place: 4, order_kind: null, order_position: null }],
+    );
+    assert.deepEqual(
+      (await reader.query(`SELECT order_kind, order_position FROM ${views}.thread`)).rows,
+      [{ order_kind: "position", order_position: 2 }],
     );
     await run("UPDATE agent_run SET model = $1, effort = $1, failure = $1", HIDDEN);
     await run(

@@ -11,6 +11,8 @@ const AT = new Date("2031-03-04T12:00:00.000Z");
 const entry: SnapshotEntry = {
   repository: "octo-org/widgets",
   number: 4,
+  place: null,
+  order: null,
   state: "needs-you",
   who: "maintainer",
   cause: "A fixed sentence.",
@@ -45,6 +47,7 @@ const envelope = {
   readAt: AT,
   everySeconds: 60,
   views: [{ readers: ["123"], snapshot }],
+  changes: null,
 };
 const json = (value: unknown): string => JSON.stringify(value);
 const parse = (value: unknown) => parseEnvelope(json(value));
@@ -79,7 +82,10 @@ describe("status wire envelope", () => {
     const older = Object.fromEntries(Object.entries(snapshot).filter(([key]) => key !== "health"));
     const oldReport = parse({ ...envelope, views: [{ readers: ["123"], snapshot: older }] });
     assert.ok(oldReport.ok);
-    if (oldReport.ok) assert.equal(oldReport.envelope.views[0]?.snapshot.health, null);
+    if (oldReport.ok) {
+      assert.equal(oldReport.envelope.views[0]?.snapshot.health, null);
+      assert.equal(oldReport.envelope.changes, null);
+    }
     assert.equal(
       parse({
         ...envelope,
@@ -95,6 +101,47 @@ describe("status wire envelope", () => {
       }).ok,
       false,
     );
+  });
+
+  it("checks every field in the optional changes block", () => {
+    const changes = {
+      revision: 1,
+      state: "on",
+      people: [],
+      settings: [],
+      agents: [],
+      max: {},
+      loosen: [],
+      results: [],
+    };
+    assert.equal(parse({ ...envelope, changes }).ok, true);
+    for (const [field, value] of Object.entries({
+      revision: -1,
+      state: "unknown",
+      people: [{}],
+      settings: [
+        {
+          repo: null,
+          path: "secret",
+          value: null,
+          source: "file",
+          by: null,
+          at: null,
+          until: null,
+          covers: false,
+          beaten: false,
+        },
+      ],
+      agents: [{ name: "alpha", models: Array(51).fill("model") }],
+      max: { secret: 1 },
+      loosen: ["secret"],
+      results: [{ id: "bad", state: "applied", reason: null, at: AT }],
+    }))
+      assert.equal(
+        parse({ ...envelope, changes: { ...changes, [field]: value } }).ok,
+        false,
+        field,
+      );
   });
 
   it("accepts snapshots containing every pull request and issue state", () => {
@@ -304,6 +351,24 @@ describe("status wire envelope", () => {
       },
     ];
     for (const value of variants) assert.equal(parse(value).ok, false);
+  });
+
+  it("rejects an unknown order kind and out-of-range place or position", () => {
+    const withEntry = (patch: Record<string, unknown>) => ({
+      ...envelope,
+      views: [
+        {
+          readers: ["123"],
+          snapshot: {
+            ...snapshot,
+            issues: { ...snapshot.issues, entries: [{ ...entry, ...patch }] },
+          },
+        },
+      ],
+    });
+    assert.equal(parse(withEntry({ order: { kind: "later", position: null } })).ok, false);
+    assert.equal(parse(withEntry({ place: 100_001 })).ok, false);
+    assert.equal(parse(withEntry({ order: { kind: "position", position: 1001 } })).ok, false);
   });
 
   it("rejects out-of-shape values with a field path and no value", () => {

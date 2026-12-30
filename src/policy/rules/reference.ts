@@ -5,7 +5,7 @@ import type { RuleId } from "./params.js";
 /** One parameter of a rule, as the reference page shows it. */
 export interface RuleParamReference {
   readonly name: string;
-  /** The default as JSON, or null when the parameter is required. */
+  /** The default as JSON, `none` when it may stay out, or null when the parameter is required. */
   readonly default: string | null;
   readonly help: string;
 }
@@ -35,7 +35,12 @@ export function ruleReference(): RuleReference[] {
       const absent = shape[name]?.safeParse(undefined);
       return {
         name,
-        default: absent?.success === true ? JSON.stringify(absent.data) : null,
+        default:
+          absent?.success !== true
+            ? null
+            : absent.data === undefined
+              ? "none"
+              : JSON.stringify(absent.data),
         help: help[name] ?? "",
       };
     });

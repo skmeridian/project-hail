@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { BuildFacts } from "../../../src/pipeline/build/mayBuild.js";
-import { decideLook, UNREAD_LOOK_MS, wantsSlot } from "../../../src/pipeline/build/decideLook.js";
+import {
+  decideLook,
+  placesOf,
+  UNREAD_LOOK_MS,
+  wantsSlot,
+} from "../../../src/pipeline/build/decideLook.js";
 import type {
   DecideLookInput,
   LookDecision,
@@ -59,6 +64,7 @@ const row = (state: BuildItem["state"] = "waiting", over: Partial<BuildItem> = {
   resultAt: null,
   resultFacts: null,
   placeWaitAt: null,
+  place: null,
   badAnswers: 0,
   planTurn: null,
   turnsBegun: 0,
@@ -145,6 +151,40 @@ describe("a row whose pull request is open", () => {
 });
 
 describe("decideLook", () => {
+  it("reports the same startable order, leaves held issues out, and says nothing with an unread rank", () => {
+    const input: DecideLookInput = {
+      enabled: true,
+      issue: { kind: "issue", number: 7, state: "open" },
+      facts,
+      optedInAt: yes("2026-01-01T00:00:00Z"),
+      row: row("waiting"),
+      rows: [{ row: row("waiting"), rank: place(7) }],
+      order: { priorityLabels: [], bugLabel: "bug" },
+      maxOpenPrs: 3,
+      openCount: yes(0),
+      slotTaken: yes(false),
+      maxAttempts: 2,
+      now: NOW,
+      closedIssues: new Set(),
+      unreadIssues: new Set(),
+    };
+    const waiting = { row: row("waiting", { issue: 8 }), rank: place(8, "2026-01-01T01:00:00Z") };
+    const held = { row: row("waiting", { issue: 9, held: "held" }), rank: place(9) };
+    assert.deepEqual(
+      [...(placesOf({ ...input, rows: [...input.rows, waiting, held] }, null) ?? [])],
+      [
+        [7, 1],
+        [8, 2],
+      ],
+    );
+    assert.deepEqual(
+      [...(placesOf({ ...input, rows: [...input.rows, waiting] }, 7) ?? [])],
+      [[8, 1]],
+    );
+    const unknown = { ...input, rows: [...input.rows, { ...waiting, rank: null }] };
+    assert.equal(placesOf(unknown, null), null);
+  });
+
   it("rechecks every current fact for ready and interrupted building rows", () => {
     const building = row("building");
     const ready = row("ready");

@@ -120,6 +120,16 @@ describe("gateRules", () => {
     assert.deepEqual(against(rules, approvedBy("mona", "bob")), []);
   });
 
+  it("composes visual approval with the configured paths and asks for the head approval", () => {
+    const rules = rulesOf(
+      { rules: { "visual-approval": { mode: "required", paths: ["images/**"] } } },
+      ["images/preview.png"],
+    );
+    assert.deepEqual(against(rules), ["rule-visual-approval"]);
+    const passed = evaluateGate(rules.required, approvedBy("mona"), context());
+    assert.equal(passed.kind, "pass");
+  });
+
   it("reports an advisory rule in fixed wording, and never blocks on it", () => {
     const rules = rulesOf({ rules: { "tests-changed-with-source": "advisory" } });
     assert.deepEqual(against(rules), []);

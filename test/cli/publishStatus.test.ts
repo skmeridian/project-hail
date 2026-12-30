@@ -18,6 +18,10 @@ import { FakeClock } from "../fakes/clock.js";
 const minimal = readFileSync(new URL("../../examples/minimal.yaml", import.meta.url), "utf8");
 const config = `${minimal.replace("repos:\n  octo-org/widgets:", "repos:\n  octo-org/gadgets: { mode: off }\n  octo-org/widgets:")}\nwebsite:\n  push:\n    url: https://status.example.com/snapshot\n    every: 2m\n    readers:\n      - accounts: ["1001"]\n        repos: all\n      - accounts: ["1002"]\n        repos: [octo-org/gadgets]\n`;
 const secret = "invented-test-secret-with-more-than-32-characters";
+const changesConfig = config.replace(
+  "website:\n  push:",
+  "website:\n  changes:\n    enabled: true\n  push:",
+);
 
 /** A pull request whose number the website does not take. */
 const BAD_ROW = {
@@ -36,6 +40,7 @@ interface Reads {
   count: number;
   filters: unknown[];
   timeout?: boolean;
+  viewMissing?: boolean;
 }
 
 function dbFake(reads: Reads = { count: 0, filters: [] }, row?: object): Db {
@@ -46,6 +51,10 @@ function dbFake(reads: Reads = { count: 0, filters: [] }, row?: object): Db {
     )[] = [],
   ): Promise<QueryResult<R>> => {
     if (sql.startsWith("SET statement_timeout")) reads.timeout = true;
+    if (sql.includes("hail_site.runtime_config") && reads.viewMissing)
+      return Promise.reject(Object.assign(new Error("missing view"), { code: "3F000" }));
+    if (sql.includes("hail_site.runtime_config") || sql.includes("hail_site.site_change"))
+      return Promise.resolve({ rows: [], rowCount: 0 });
     if (sql.includes("SELECT now() AS at"))
       return Promise.resolve({
         rows: [{ at: new Date("2026-01-01T00:00:00.000Z") } as R],
@@ -87,6 +96,105 @@ function dbFake(reads: Reads = { count: 0, filters: [] }, row?: object): Db {
 const args: ParsedArgs = { positionals: {}, flags: {}, help: false };
 
 describe("hail publish-status", () => {
+  it("imports validated website changes only when enabled and fails closed on unusable answers or database refusal", async () => {
+    const change = {
+      id: "123e4567-e89b-42d3-a456-426614174000",
+      raw: "opaque",
+      signature: "a".repeat(86),
+    };
+    const answer = JSON.stringify({ schema: 1, changes: [change] });
+    const run = async (options: {
+      readonly enabled: boolean;
+      readonly body: string;
+      readonly dbError?: string;
+      readonly status?: number;
+      readonly viewMissing?: boolean;
+    }) => {
+      const kept: unknown[][] = [];
+      let connections = 0;
+      let sent: unknown;
+      const ctx = testContext({
+        env: { [ENV_READ_DATABASE_URL]: "publisher-url", [ENV_WEBSITE_PUSH_SECRET]: secret },
+        files: {
+          readText: () => Promise.resolve(options.enabled ? changesConfig : config),
+          listFiles: () => Promise.resolve([]),
+        },
+        connectDb: (connection) => {
+          connections += 1;
+          assert.equal(connection.schema, "hail_read");
+          const base = dbFake({
+            count: 0,
+            filters: [],
+            ...(options.viewMissing === undefined ? {} : { viewMissing: options.viewMissing }),
+          });
+          if (connections === 1) return base;
+          return {
+            ...base,
+            query: <R extends object>(
+              sql: string,
+              params: readonly (
+                | string
+                | number
+                | boolean
+                | null
+                | Date
+                | readonly string[]
+                | readonly number[]
+                | Uint8Array
+              )[] = [],
+            ) => {
+              if (options.dbError !== undefined)
+                return Promise.reject(
+                  Object.assign(new Error("denied"), { code: options.dbError }),
+                );
+              if (sql.includes("hail_site.keep")) kept.push([...params]);
+              return Promise.resolve({ rows: [{ keep: true } as R], rowCount: 1 });
+            },
+          };
+        },
+        fetch: (_url, init) => {
+          sent = init.body;
+          return Promise.resolve({
+            status: options.status ?? 200,
+            headers: { forEach: () => undefined },
+            text: () => Promise.resolve(options.body),
+          });
+        },
+      });
+      const code = await publishStatusCommand.run(ctx.context, args);
+      const report = typeof sent === "string" ? (JSON.parse(sent) as { changes?: unknown }) : {};
+      return { code, err: ctx.err(), out: ctx.out(), connections, kept, report };
+    };
+    const enabled = await run({ enabled: true, body: answer });
+    assert.equal(enabled.code, 0);
+    assert.equal(enabled.kept.length, 1);
+    assert.equal(enabled.out.includes("1 new changes from the website"), true);
+    assert.equal((enabled.report.changes as { state?: string }).state, "on");
+    const disabled = await run({ enabled: false, body: "not parsed" });
+    assert.equal(disabled.code, 0);
+    assert.equal(disabled.connections, 1);
+    assert.equal(disabled.kept.length, 0);
+    assert.equal(disabled.report.changes, undefined);
+    const nothing = JSON.stringify({ schema: 1, changes: [] });
+    assert.equal((await run({ enabled: true, body: nothing })).connections, 1);
+    const off = await run({ enabled: true, body: "", status: 204 });
+    assert.deepEqual([off.code, off.connections], [0, 1]);
+    assert.match(off.err, /hands out no changes/u);
+    for (const body of ["{", "x".repeat(400 * 1024 + 1)]) {
+      const broken = await run({ enabled: true, body });
+      assert.equal(broken.code, 1);
+      assert.match(broken.err, /the website's answer with changes could not be used/u);
+      assert.equal(broken.connections, 1);
+    }
+    const refused = await run({ enabled: true, body: answer, dbError: "42501" });
+    assert.equal(refused.code, 1);
+    assert.match(refused.err, /must be in hail_publisher, and reader\.sql must have run/u);
+    const missing = await run({ enabled: true, body: answer, viewMissing: true });
+    assert.equal(missing.code, 1, missing.err);
+    assert.equal(missing.report.changes, undefined);
+    assert.match(missing.err, /must be in hail_publisher, and reader\.sql must have run/u);
+  });
+
   it("sends exact signed bytes that receive accepts, with one read per reader entry", async () => {
     const reads: Reads = { count: 0, filters: [] };
     let request: { url: string; init: Parameters<CliContext["fetch"]>[1] } | undefined;

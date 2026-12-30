@@ -1,0 +1,9 @@
+{
+  "item": "Branches of builds without a pull request are deleted",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-29",
+  "evidence": ["test/pipeline/handlers/leftBranches.test.ts", "test/core/leftBranches.dbtest.ts"],
+  "limits": "Tried with an invented code host only. A regular task runs it every hour in `live` mode.",
+  "covers": []
+}

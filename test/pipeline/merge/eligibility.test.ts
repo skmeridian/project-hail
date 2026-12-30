@@ -133,6 +133,8 @@ describe("gateConfigForMerge", () => {
       "approvals-missing": 14 * 24 * 60 * 60_000,
       "rule-human-approvals": 14 * 24 * 60 * 60_000,
       "rule-dependency-added-needs-approval": 14 * 24 * 60 * 60_000,
+      "rule-visual-approval": 14 * 24 * 60 * 60_000,
+      "visual-check-pending": CONFIG.checksWaitMs,
       "risky-change-unapproved": 14 * 24 * 60 * 60_000,
       "build-unproven": 14 * 24 * 60 * 60_000,
       "checks-pending": CONFIG.checksWaitMs,

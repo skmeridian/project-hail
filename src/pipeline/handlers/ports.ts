@@ -333,7 +333,7 @@ export interface PlanningPorts {
   /** What Hail remembers about each issue. */
   readonly items: Pick<
     BuildItemStore,
-    "get" | "insert" | "compareAndSet" | "list" | "begun" | "byPullNumber"
+    "get" | "insert" | "compareAndSet" | "list" | "begun" | "byPullNumber" | "savePlaces"
   >;
   /** Moves an issue out of its planning or building slot and queues the next look, both or neither. */
   leaveSlot(input: LeaveSlot): Promise<boolean>;

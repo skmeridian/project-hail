@@ -1,4 +1,5 @@
 /** What the status, health and item pages share, so that they say the same. Pure. */
+import { givenPlaceSentence } from "../core/issueStatus.js";
 import type { IssueStatusState } from "../core/issueStatus.js";
 import type { StatusState } from "../core/status.js";
 import type { SnapshotEntry, StatusSnapshot } from "../core/statusSnapshot.js";
@@ -140,6 +141,9 @@ export function about(entry: SnapshotEntry, now: Date, more: Markup | null = nul
     </p>
     <dl>
       ${row("Since", time(entry.since))}${row("Agent at work since", time(entry.doingSince))}${row("Hail looks again", time(entry.next))}${row("Reviews of this version", reviewsOf(entry))}${row(
+        "Place in line",
+        entry.place === null ? null : String(entry.place),
+      )}${row("Order", givenPlaceSentence(entry.order))}${row(
         "Pull request",
         pullRequest === null
           ? null

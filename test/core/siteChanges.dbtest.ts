@@ -64,12 +64,14 @@ const lines = async () =>
          FROM build_item ORDER BY issue`,
     )
   ).rows.map((row) => Object.values(row));
+const seed = (id: string) =>
+  testDb.db.query("INSERT INTO site_change (id, raw, signature) VALUES ($1, '{}', 'sig')", [id]);
 
 describe("moving issues in the line", () => {
   it("moves all of them, keeps their revision, and can give the automatic place back", async () => {
     await addIssue(1, "building");
     await addIssue(2);
-    await store.keep(idOf(1), "{}", "sig");
+    await seed(idOf(1));
     const moved = [issueAt(2, null, place(3)), issueAt(1, null, NEXT)];
     const move = { account: "1001", moved };
     assert.deepEqual(await store.applyOrder(idOf(1), move), { wake: [] });
@@ -78,7 +80,7 @@ describe("moving issues in the line", () => {
       [2, "position", 3, "1001", true, 0],
     ]);
     assert.equal((await store.settled(new Date(0)))[0]?.state, "applied");
-    await store.keep(idOf(2), "{}", "sig");
+    await seed(idOf(2));
     const back = { account: "2002", moved: [issueAt(2, place(3), null)] };
     assert.deepEqual(await store.applyOrder(idOf(2), back), { wake: [] });
     assert.deepEqual((await lines())[1], [2, null, null, null, false, 0]);
@@ -87,7 +89,7 @@ describe("moving issues in the line", () => {
   it("changes nothing when one issue is gone, finished or moved by somebody else", async () => {
     await addIssue(1);
     await addIssue(2, "done");
-    await store.keep(idOf(1), "{}", "sig");
+    await seed(idOf(1));
     const first = issueAt(1, null, NEXT);
     const move = (...moved: Moved[]) => store.applyOrder(idOf(1), { account: "1001", moved });
     assert.equal(await move(first, issueAt(9, null, NEXT)), "not-found");
@@ -110,7 +112,7 @@ describe("moving issues in the line", () => {
     }
     await testDb.db.query("UPDATE thread SET head_sha = 'aaa'");
     await testDb.db.query("UPDATE thread SET closed_at = now() WHERE pr = 3");
-    await store.keep(idOf(1), "{}", "sig");
+    await seed(idOf(1));
     const move = (threadKey: string) =>
       store.applyOrder(idOf(1), {
         account: "1001",
@@ -126,7 +128,7 @@ describe("moving issues in the line", () => {
 
   it("lets one of two people win who move the same issue at once, and applies nothing twice", async () => {
     await addIssue(1);
-    for (const n of [1, 2]) await store.keep(idOf(n), "{}", "sig");
+    for (const n of [1, 2]) await seed(idOf(n));
     const move = (n: number, to: Moved["to"]) =>
       store.applyOrder(idOf(n), { account: String(n), moved: [issueAt(1, null, to)] });
     const both = await Promise.all([move(1, NEXT), move(2, place(4))]);
@@ -141,12 +143,8 @@ describe("moving issues in the line", () => {
 });
 
 describe("PgSiteChangeStore", () => {
-  it("keeps each id once, enforces the waiting cap, orders rows, and settles only waiting rows", async () => {
-    assert.equal(await store.keep("123e4567-e89b-42d3-a456-426614174000", "{}", "sig"), true);
-    assert.equal(
-      await store.keep("123e4567-e89b-42d3-a456-426614174000", "different", "sig"),
-      false,
-    );
+  it("orders rows and settles only waiting rows", async () => {
+    await seed("123e4567-e89b-42d3-a456-426614174000");
     assert.deepEqual(
       (await store.waiting(20)).map(({ id }) => id),
       ["123e4567-e89b-42d3-a456-426614174000"],
@@ -175,16 +173,11 @@ describe("PgSiteChangeStore", () => {
       false,
     );
     assert.equal((await store.settled(new Date(0)))[0]?.appliedRevision, 5);
-    for (let index = 0; index < 200; index += 1) {
-      const next = `123e4567-e89b-42d3-a456-${String(index).padStart(12, "0")}`;
-      await store.keep(next, "{}", "sig");
-    }
-    assert.equal(await store.keep("123e4567-e89b-42d3-a456-999999999999", "{}", "sig"), false);
-    assert.equal((await store.waiting(500)).length, 200);
+    assert.equal((await store.waiting(500)).length, 0);
   });
 
   it("expires waiting rows after seven days and settled rows with the audit retention", async () => {
-    await store.keep("123e4567-e89b-42d3-a456-426614174000", "{}", "sig");
+    await seed("123e4567-e89b-42d3-a456-426614174000");
     const audit = retentionRules(DEFAULT_RETENTION_DAYS).find(
       (rule) => rule.table === "site_change" && rule.where?.includes("<>") === true,
     );
@@ -200,7 +193,7 @@ describe("PgSiteChangeStore", () => {
 
   it("writes the tree and settlement once, and refuses a revision changed by reset", async () => {
     const id = "123e4567-e89b-42d3-a456-426614174001";
-    await store.keep(id, "{}", "sig");
+    await seed(id);
     const change = {
       repo: "octo-org/widgets",
       path: "build.attempts",
@@ -220,7 +213,7 @@ describe("PgSiteChangeStore", () => {
     assert.deepEqual(tree, { state: "tree", tree: { revision: 1, changes: [change] } });
     assert.equal((await store.settled(new Date(0)))[0]?.appliedRevision, 1);
     const second = "123e4567-e89b-42d3-a456-426614174002";
-    await store.keep(second, "{}", "sig");
+    await seed(second);
     await resetSiteTree(testDb.db, "1001");
     assert.equal(
       await store.apply(second, { revision: 1, account: "1001", changes: [change] }),
