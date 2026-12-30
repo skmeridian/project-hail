@@ -113,9 +113,10 @@ export class PgMergeLineStore implements MergeLineStore {
         [seen.threadKey, seen.turn, skipped],
       );
       if (rowCount > 0 && skipped) {
+        // Only a place is lost. "Not now" stands until a person changes it.
         await tx.query(
           `UPDATE thread SET order_kind = NULL, order_position = NULL, ordered_by = NULL, ordered_at = NULL
-           WHERE thread_key = $1 AND order_kind IS NOT NULL`,
+           WHERE thread_key = $1 AND order_kind IN ('next', 'position')`,
           [seen.threadKey],
         );
       }

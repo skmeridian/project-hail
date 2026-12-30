@@ -73,7 +73,7 @@ export class MemoryMergeLine implements MergeLineStore {
     this.rows.delete(seen.threadKey);
     if (skipped) {
       this.lost.set(seen.threadKey, seen.turn);
-      this.given.delete(seen.threadKey);
+      if (this.given.get(seen.threadKey) !== null) this.given.delete(seen.threadKey);
     }
     return Promise.resolve(true);
   }
