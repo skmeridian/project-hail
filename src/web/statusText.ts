@@ -3,7 +3,7 @@ import { givenPlaceSentence } from "../core/issueStatus.js";
 import type { SnapshotEntry, StatusSnapshot } from "../core/statusSnapshot.js";
 import { healthSentence } from "./healthPage.js";
 import { ENDED, UNKNOWN, builtFor, costOf, dollars } from "./itemPage.js";
-import { STATES, WHAT, WHO, WORK, oldAfter, reviewsOf, span, tooOld } from "./pageParts.js";
+import { STATES, WHAT, WHO, WORK, isLate, reviewsOf, span, tooOld } from "./pageParts.js";
 import type { Group } from "./pageParts.js";
 
 /** What to tell about. Nothing: everything. The name of a repository also counts without its owner. */
@@ -105,7 +105,7 @@ export function statusText(
   if (tooOld(snapshot, now, arrivedAt))
     return [first, "How things stand now is not known.", LAST].join("\n");
   const pauses = (health?.pauses ?? []).filter(({ until }) => until === null || until > now);
-  const late = now.getTime() - reported.getTime() > oldAfter(snapshot);
+  const late = isLate(snapshot, now, reported);
   const head = [
     first,
     ...(late ? ["This may be out of date."] : []),

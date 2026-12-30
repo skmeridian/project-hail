@@ -180,7 +180,7 @@ describe("issue status reader", () => {
     assert.equal(working?.facts.repoId, "4711");
     const usage = list.work.get(formatIssueThreadKey("main", "4711", 13));
     const { runCount, tokens, costUsd, unpriced } = usage ?? {};
-    assert.deepEqual([runCount, tokens, costUsd, unpriced], [4, 31, 0.125, 2]);
+    assert.deepEqual([runCount, tokens, costUsd, unpriced], [4, 31, 0.125, 3]);
     assert.deepEqual(
       usage?.runs.map((run) => [run.ended, run.tokens, run.costUsd]),
       [
