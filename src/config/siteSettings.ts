@@ -231,18 +231,18 @@ function amount(value: unknown): number | null {
   return typeof value === "string" ? tryParseDuration(value) : null;
 }
 
-/** Each from what lets most through to what asks a person most. */
-const APPROVAL = ["never", "labels", "always"];
-const OVERSIZED = ["split", "ask", "propose"];
+/** The options stand from what lets most through to what asks a person most. */
+const rank = (path: string, option: string): number =>
+  siteSetting(path)?.options?.indexOf(option) ?? -1;
 
 function isLooser(path: string, { build: old }: RepoConfig, { build: now }: RepoConfig): boolean {
   switch (path) {
     case "build.enabled":
       return now.enabled && !old.enabled;
     case "build.oversized":
-      return OVERSIZED.indexOf(now.oversized) < OVERSIZED.indexOf(old.oversized);
+      return rank(path, now.oversized) < rank(path, old.oversized);
     case "build.plan_approval.mode":
-      return APPROVAL.indexOf(now.plan_approval.mode) < APPROVAL.indexOf(old.plan_approval.mode);
+      return rank(path, now.plan_approval.mode) < rank(path, old.plan_approval.mode);
     case "build.plan_approval.labels":
       return (
         now.plan_approval.mode === "labels" &&

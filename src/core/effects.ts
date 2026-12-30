@@ -11,7 +11,10 @@ import type { OnceOptions, OnceResult } from "./types.js";
 export type EffectSteps = Pick<
   EffectLedger,
   "reserve" | "markAttempted" | "confirm" | "release" | "get"
->;
+> & {
+  /** True when a missing row does not prove that nothing was done: see {@link EffectLedgerOptions}. */
+  readonly looksFirst?: boolean;
+};
 
 /**
  * The one implementation of `EffectStore.once`, shared by the Postgres
@@ -23,6 +26,8 @@ export type EffectSteps = Pick<
  * so nothing is released and nothing is repeated blind. Only an
  * `EffectNotSentError` releases the key. An effect found `attempted` is
  * settled by the caller's probe, never by running the write again unprobed.
+ * A ledger that may have forgotten writes (`looksFirst`) asks the probe also
+ * when it has no row; a write without a probe then runs as usual.
  */
 export async function runOnce<T>(
   ledger: EffectSteps,
@@ -32,6 +37,12 @@ export async function runOnce<T>(
   fn: () => Promise<T>,
   options: OnceOptions<T> = {},
 ): Promise<OnceResult<T>> {
+  if (ledger.looksFirst === true && options.probe !== undefined) {
+    if ((await ledger.get(threadKey, kind, key)) === null && (await options.probe()).happened) {
+      await ledger.confirm(threadKey, kind, key);
+      return { ran: false, state: "confirmed" };
+    }
+  }
   let reservation = await ledger.reserve(threadKey, kind, key, options.head);
   if (!reservation.reserved) {
     const state = reservation.existing.state;
@@ -101,6 +112,11 @@ export interface EffectLedgerOptions {
    * between reserving and marking the attempt.
    */
   readonly staleReservationSeconds?: number;
+  /**
+   * The database was restored from a backup, so it may not know of a write
+   * that was made. Then the code host is read before a write that has no row.
+   */
+  readonly looksFirst?: boolean;
 }
 
 /** Options for {@link PgEffectLedger}: the shared ones and the required ownership fence. */
@@ -121,12 +137,14 @@ export const DEFAULT_STALE_RESERVATION_SECONDS = 900;
 export class PgEffectLedger implements EffectLedger {
   private readonly fence: WriteFence;
   private readonly staleSeconds: number;
+  readonly looksFirst: boolean;
 
   constructor(
     private readonly db: Db,
     options: PgEffectLedgerOptions,
   ) {
     this.fence = options.fence;
+    this.looksFirst = options.looksFirst ?? false;
     this.staleSeconds = Math.max(
       1,
       options.staleReservationSeconds ?? DEFAULT_STALE_RESERVATION_SECONDS,

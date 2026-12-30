@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { snapshotOf } from "../../src/core/statusSnapshot.js";
+import type { StatusFacts } from "../../src/core/status.js";
 import type { StatusList } from "../../src/core/statusRead.js";
 import { statusOf } from "../../src/core/status.js";
 import { issueStatusOf } from "../../src/core/issueStatus.js";
@@ -21,6 +22,13 @@ const prFacts = {
   closedAt: null,
   shadow: false,
   optedInAt: now,
+  path: [
+    { step: "opted-in", at: now },
+    { step: "review-passed", at: new Date(now.getTime() + 1) },
+    { step: "changes-requested", at: new Date(now.getTime() + 2) },
+    { step: "merged", at: new Date(now.getTime() + 3) },
+    { step: "closed", at: new Date(now.getTime() + 4) },
+  ],
   job: null,
   agent: null,
   wait: null,
@@ -47,6 +55,11 @@ const issueFacts = {
   updatedAt: now,
   nextTryAt: null,
   questionAt: now,
+  path: [
+    { step: "planned", at: new Date(now.getTime() - 1_000) },
+    { step: "opted-in", at: now },
+    { step: "built", at: now },
+  ],
   planNumber: 1,
   pullNumber: null,
   parentIssue: null,
@@ -208,6 +221,7 @@ describe("status snapshot", () => {
       "parent",
       "part",
       "parts",
+      "path",
       "pullRequest",
       "repository",
       "reviews",
@@ -240,6 +254,32 @@ describe("status snapshot", () => {
       [issue.state, issue.who, issue.cause, issue.command],
       [issueDirect.state, issueDirect.who, issueDirect.cause, "comment on the issue: bot:answer"],
     );
+  });
+
+  it("reports what happened oldest first, the newest twenty, and drops it for want of room", () => {
+    const pathOf = (path: StatusFacts["path"] = [], runMost?: number) => {
+      const source = {
+        ...list(),
+        entries: [{ facts: { ...prFacts, path }, status: statusOf(prFacts, now) }],
+      };
+      const options = { everySeconds: 30, ...(runMost === undefined ? {} : { runMost }) };
+      return snapshotOf(source, options).pullRequests.entries[0]?.path;
+    };
+    type Step = "opted-in" | "review-passed" | "merged" | "closed";
+    const step = (name: Step, minute: number) => ({
+      ...{ step: name, at: new Date(now.getTime() + minute * 60_000) },
+    });
+    const [asked, passed, merged, closed] = [
+      ...[step("opted-in", 1), step("review-passed", 2), step("merged", 3), step("closed", 4)],
+    ] as const;
+    assert.ok(asked && passed && merged && closed);
+    assert.deepEqual(pathOf([merged, passed, asked]), [asked, passed, merged]);
+    assert.deepEqual(pathOf([closed, asked]), [asked, closed]);
+    // A merge says it already.
+    assert.deepEqual(pathOf([closed, merged]), [merged]);
+    const many = Array.from({ length: 25 }, (_, index) => step("review-passed", index));
+    assert.deepEqual(pathOf(many), many.slice(5));
+    assert.equal(pathOf([asked], 0), undefined);
   });
 
   it("drops unknown reason codes and operator chosen worker versions", () => {

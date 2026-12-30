@@ -8,6 +8,11 @@ import type { OpenToolCall } from "./types.js";
 
 /** What the database holds about one pull request, read in one snapshot. Codes, commits and times only. */
 export interface StatusFacts {
+  /** What happened and when, newest first. Only events whose own time is stored. */
+  readonly path?: readonly {
+    readonly step: "opted-in" | "review-passed" | "changes-requested" | "merged" | "closed";
+    readonly at: Date;
+  }[];
   readonly threadKey: string;
   readonly repo: string;
   readonly number: number;

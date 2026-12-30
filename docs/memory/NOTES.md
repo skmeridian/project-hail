@@ -1,8 +1,32 @@
 # Working notes
 
+## 2026-12-29: After a restore Hail looks before it writes
+
+- Migration 263: `installation.server` and `restored_at`. `mayHaveForgotten` compares the server, the database and the timeline at the start of every process that composes a worker. For 90 days `runOnce` asks the probe of a write also when it has no row. `requireAbsent` returns at once without a row.
+- `test/e2e/restored.dbtest.ts` puts an older state back after a write. All nine writes were tried once by hand; three stay in the test. Not tried: a real `pg_dump` and `pg_restore` with a worker after it.
+
+## 2026-12-29: The setup guide covers the website
+
+- Step 15 of `docs/setup.md`. Its database commands, the start of `hail site`, the check of the settings, making the key and building the upload were run by hand on one computer against an empty Postgres 17 container. Not run: systemd, GitHub sign-in, Cloudflare, and sending a report to a real site.
+
+---
+
+## 2026-12-29: People change an issue or pull request's place in line
+
+- A person who may change a repository can set one unfinished issue or pull request next, at a position, not now, or back to the automatic order. The page carries the order it showed and refuses a stale submission; Hail checks it again. It works also while the settings of the website are refused.
+- History shows an order and offers undo only while the latest applied order still matches an unfinished item in the report.
+
+## 2026-12-29: What happened to an issue or pull request
+
+- The page of one issue or pull request lists what happened with times: asked for, looked at for a plan, built, reviews, merged or closed. When a plan was approved and when the pull request was opened have no time of their own on record, so they are missing there.
+
 ## 2026-12-29: Branches that builds left behind
 
 - `build.left-branches` runs every hour where Hail may write. The saved commit is the proof that a branch is Hail's own: it left the machine only by Hail's push. What became of each branch is the effect `build.left-branch`.
+
+## 2026-12-29: People change settings on the website
+
+- `src/web/settingRoutes.ts` holds the four addresses. What a person saw travels in the page itself, signed for that session and good for ten minutes; confirming uses it once. The site signs the change and keeps it until Hail fetches it with the next report. Nothing of it has run at Cloudflare.
 
 ## 2026-12-29: Status reports describe website settings and change outcomes
 
@@ -135,7 +159,7 @@ Next: the parts of a split, then the intake.
 - `hail doctor` checks an installation and writes nothing. Quick checks include worker capability, stalled due work, disk, memory and operator pauses. A clean worker stop is expected only with `worker.scheduled: true`; below-floor disk or memory warns unless due work is stalled. `--quick` says nothing about events: no time of a successful quiet poll is stored. `hail doctor` without it looks at the last events.
 - `deploy/systemd` has a nightly custom-format backup and a watcher outside the worker. Both are Linux only, and neither has been installed. The backup verifies the partial with `pg_restore --list`, reserves room before dumping and syncs across rename. The watcher alerts by problem id, reports a doctor that does not finish as a problem of its own, confirms noncritical problems twice, repeats daily, and can run an optional sign-of-life command. Start one backup by hand before enabling it. The watcher cannot report a whole-machine outage; configure an outside service to consume its sign of life if needed.
 - The janitor does not clean an agent's home. Adapter files cannot name those paths (`src/runners/spec/schema.ts` is strict). The smallest addition would be an optional `home_cleanup` on the adapter: `sessions` and `sandbox_blocked_dir`, each one relative path segment, absent means delete nothing there. Retention would be the log retention (14 days). Not built.
-- A database restore is not implemented. After an older database is restored, each kind of write still has to be confirmed by reading the code host first.
+- A database restore was not handled then; see the entry of 2026-12-29.
 
 ### Next steps
 

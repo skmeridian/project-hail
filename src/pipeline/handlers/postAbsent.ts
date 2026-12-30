@@ -43,7 +43,10 @@ export async function requireAbsent(
 ): Promise<void> {
   const { threadKey, kind, head } = key;
   const rowKey = await liveKeyOf({ effects }, key);
-  const of = (await effects.get(threadKey, kind, rowKey))?.updatedAt.toISOString() ?? "";
+  const row = await effects.get(threadKey, kind, rowKey);
+  // Looked for after a restore: whatever the backup does not know of is older than any delay.
+  if (row === null) return;
+  const of = row.updatedAt.toISOString();
   const noteKey = `${kind}:${rowKey}`;
   const noted = (await effects.get(threadKey, POST_ABSENT_EFFECT, noteKey))?.detail;
   const since = noted?.["of"] === of ? noted["at"] : undefined;

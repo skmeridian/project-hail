@@ -402,7 +402,7 @@ Install the backup script and units. Its dump contains database state, but not t
 
 The watcher runs on this computer, so it cannot tell you that the computer is off. The status website can: it [writes a mail when reports stop](../deploy/cloudflare/README.md#a-mail-when-reports-stop). That has never been run at Cloudflare.
 
-To see the status in a browser on this computer, follow [The site on the computer that runs Hail](deployment.md#the-site-on-the-computer-that-runs-hail).
+To see the status in a browser, here or anywhere, follow [step 15](#15-the-website).
 
 ### Not there yet
 
@@ -482,7 +482,7 @@ sudo docker exec hail-db pg_restore -U postgres -d hail_restore --exit-on-error 
 sudo docker exec hail-db rm -f /tmp/hail-restore.dump
 ```
 
-Do not point a worker at the restored database: it would do again what it has no record of.
+Do not point a worker at this copy while the real one is in use: both would work on the same pull requests.
 
 Create the count query file:
 
@@ -581,13 +581,185 @@ Then put the label `bot:build` on one small issue. A maintainer has to do it.
 
 **To stop Hail at once,** set the repository to `mode: shadow` (no more writes) or `mode: off` (no more work) and save the file. No restart is needed: the worker reads the file before every job and every write, and ends a running agent within about 10 seconds. The file has to stay valid. `sudo systemctl stop hail-worker@agent` is not the fast way, because it waits for the running job. Use the operation mapping in [GitHub](forges/github.md); do not grant permissions not required by the configured operation.
 
-## 15. Daily use
+## 15. The website
+
+Optional. It shows what `hail status` shows, in a browser and on a phone. Do it after everything above works.
+
+|                 | A. On this computer               | B. At Cloudflare                                                           |
+| --------------- | --------------------------------- | -------------------------------------------------------------------------- |
+| Opens           | only in a browser on this machine | from anywhere, also on a phone                                             |
+| Needs           | a GitHub account for each person  | the same, and a Cloudflare account                                         |
+| Change settings | no                                | yes, when you switch it on                                                 |
+| What leaves     | nothing                           | [a report every two minutes](deployment.md#publishing-status-to-a-website) |
+
+You can have both. **Nobody has run B at the real Cloudflare yet,** only in a simulator on one computer, and nobody has tried signing in with the real GitHub in A or B. If a step does not do what it says here, [tell us](https://github.com/skmeridian/project-hail/issues).
+
+### For both: an account that can only read
+
+The website never gets the main account of the database. This makes the accounts it needs, and has to run again after every update:
+
+```sh
+sudo docker exec -i hail-db psql -q -v ON_ERROR_STOP=1 -U postgres -d hail < /opt/hail/deploy/postgres/reader.sql
+```
+
+**It worked when** it ends without a line that says `ERROR`. Lines with `NOTICE` are fine.
+
+### A. On this computer
+
+1. In GitHub open Settings, Developer settings, OAuth Apps, and make a new one. Homepage: `http://localhost:8081`. Callback URL: `http://localhost:8081/callback`. Then generate a client secret there and leave the page open.
+2. Make the login and the file of the service. Nothing prints the passwords:
+
+```sh
+sudo sh -c 'umask 077; p=$(openssl rand -hex 32)
+printf "CREATE ROLE hail_site_login LOGIN PASSWORD \047%s\047 IN ROLE hail_reader;\n" "$p" | docker exec -i hail-db psql -q -v ON_ERROR_STOP=1 -U postgres -d hail &&
+printf "HAIL_READ_DATABASE_URL=postgres://hail_site_login:%s@127.0.0.1:5432/hail\nHAIL_WEBSITE_SESSION_SECRET=%s\nHAIL_WEBSITE_GITHUB_CLIENT_ID=\nHAIL_WEBSITE_GITHUB_CLIENT_SECRET=\n" "$p" "$(openssl rand -hex 32)" > /etc/hail/site.env'
+sudoedit /etc/hail/site.env
+```
+
+3. In the editor put the client ID and the client secret from the GitHub page behind the last two `=`.
+4. Add this to `/etc/hail/hail.config.yaml` with `sudoedit`. The numbers are those of the people who may look, found as in step 8:
+
+```yaml
+website:
+  local:
+    origin: http://localhost:8081
+    readers:
+      - accounts: ["1001"] # CHANGE
+        repos: all
+```
+
+5. Check the settings and start it:
+
+```sh
+sudo hail-admin config check
+sudo install -m 0644 /opt/hail/deploy/systemd/hail-site.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now hail-site
+```
+
+**It worked when** `http://localhost:8081` asks you to sign in with GitHub and then shows your repositories. An account that is not listed sees only its own number. Use another browser than Safari, which keeps no sign-in at such an address.
+
+If `sudo journalctl -u hail-site -n 20` says `EADDRINUSE`, another program uses 8081. Run `sudo systemctl edit hail-site`, add the lines below, and use the same number in the settings and at GitHub:
+
+```text
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/hail site --port 18081
+```
+
+### B. At Cloudflare
+
+You can upload the site from any computer with Node; it need not be this one. Use the same version of Hail there, and sign in when the browser asks:
+
+```sh
+git clone https://github.com/skmeridian/project-hail.git hail-site
+cd hail-site && corepack enable && corepack pnpm install --frozen-lockfile
+cd deploy/cloudflare
+npx wrangler@4.177.0 login
+npx wrangler@4.177.0 deploy
+```
+
+1. The last command prints the address of the site, such as `https://hail-status-site.example.workers.dev`. The site answers `Missing settings` for now.
+2. Make an OAuth App at GitHub as in A, but with this address as the homepage, and the same address with `/callback` behind it as the callback URL.
+3. On the machine of Hail, make the login and the file of the service:
+
+```sh
+sudo sh -c 'umask 077; p=$(openssl rand -hex 32)
+printf "CREATE ROLE hail_publish_login LOGIN PASSWORD \047%s\047 IN ROLE hail_publisher;\n" "$p" | docker exec -i hail-db psql -q -v ON_ERROR_STOP=1 -U postgres -d hail &&
+printf "HAIL_CONFIG_FILE=/etc/hail/hail.config.yaml\nHAIL_READ_DATABASE_URL=postgres://hail_publish_login:%s@127.0.0.1:5432/hail\nHAIL_WEBSITE_PUSH_SECRET=%s\n" "$p" "$(openssl rand -hex 32)" > /etc/hail/publish.env'
+```
+
+4. Back in the folder `deploy/cloudflare`, give the site its settings. The first makes a secret that nobody has to know. Each of the others asks for its value; type or paste it there, never behind the command:
+
+```sh
+openssl rand -hex 32 | npx wrangler@4.177.0 secret put HAIL_WEBSITE_SESSION_SECRET
+npx wrangler@4.177.0 secret put HAIL_WEBSITE_ORIGIN
+npx wrangler@4.177.0 secret put HAIL_WEBSITE_GITHUB_CLIENT_ID
+npx wrangler@4.177.0 secret put HAIL_WEBSITE_GITHUB_CLIENT_SECRET
+npx wrangler@4.177.0 secret put HAIL_WEBSITE_PUSH_SECRET
+```
+
+`HAIL_WEBSITE_ORIGIN` is the address from step 1 without a `/` at the end. The last one is the value behind `HAIL_WEBSITE_PUSH_SECRET=` in `/etc/hail/publish.env`: open that file with `sudoedit` and copy it. When you upload from the machine of Hail itself, this does it without showing it:
+
+```sh
+sudo sed -n 's/^HAIL_WEBSITE_PUSH_SECRET=//p' /etc/hail/publish.env | npx wrangler@4.177.0 secret put HAIL_WEBSITE_PUSH_SECRET
+```
+
+5. Add this to `/etc/hail/hail.config.yaml`:
+
+```yaml
+website:
+  push:
+    url: https://hail-status-site.example.workers.dev/snapshot # CHANGE: your address, with /snapshot
+    every: 2m
+    readers:
+      - accounts: ["1001"] # CHANGE
+        repos: all
+```
+
+6. Check the settings, send one report by hand, then let the timer do it:
+
+```sh
+sudo hail-admin config check
+sudo install -m 0644 /opt/hail/deploy/systemd/hail-publish.service /opt/hail/deploy/systemd/hail-publish.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start hail-publish && sudo systemctl enable --now hail-publish.timer
+```
+
+**It worked when** the last line prints no error and your address shows your repositories after you signed in, with a report that is at most a few minutes old. Otherwise `sudo journalctl -u hail-publish -n 20` says what was wrong.
+
+Three things can be added, each off until you do it:
+
+- **A mail when Hail falls silent,** also when the whole computer is off: [A mail when reports stop](../deploy/cloudflare/README.md#a-mail-when-reports-stop).
+- **Questions from Claude, Gemini or ChatGPT on the phone:** `echo on | npx wrangler@4.177.0 secret put HAIL_WEBSITE_APPS`, then [connect the app](ask-hail.md#in-claude-gemini-or-chatgpt-on-the-phone-or-the-web).
+- **Changing settings on the website,** below.
+
+### Change settings on the website
+
+Only with B. The site signs every change with a key, and Hail follows only what that key has signed and the settings file allows. In the folder `deploy/cloudflare`:
+
+```sh
+(umask 077; node -e 'const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519"); const text = (key, type) => key.export({ format: "der", type }).subarray(-32).toString("base64url"); console.log(`ed25519-private:${text(privateKey, "pkcs8")}\ned25519-public:${text(publicKey, "spki")}`)' > change-key)
+head -n 1 change-key | npx wrangler@4.177.0 secret put HAIL_WEBSITE_CHANGE_KEY
+echo on | npx wrangler@4.177.0 secret put HAIL_WEBSITE_CHANGES
+tail -n 1 change-key
+rm change-key
+```
+
+The line that is printed is the public half; it is no secret. Put it into `/etc/hail/hail.config.yaml`, in the same `website` block:
+
+```yaml
+website:
+  changes:
+    enabled: true
+    public_keys: ["ed25519-public:..."] # CHANGE: the printed line
+    accounts: ["1001"] # CHANGE: who may change something. They must also be readers.
+    max:
+      build.attempts: 4
+```
+
+Without an entry under `max` a limit can only be lowered on the website. [Configuration](configuration.md#website) lists what else can be allowed. Then run `sudo hail-admin config check` and `sudo systemctl restart hail-worker@agent`, which waits for the running job.
+
+**It worked when** the start page has a link Settings after the next report. Change something small there, and see under "Earlier changes" that Hail took it over. It can take a few minutes.
+
+### Switch it off
+
+```sh
+sudo systemctl disable --now hail-site hail-publish.timer
+sudo rm -f /etc/hail/site.env /etc/hail/publish.env /etc/systemd/system/hail-site.service /etc/systemd/system/hail-publish.service /etc/systemd/system/hail-publish.timer
+sudo systemctl daemon-reload
+sudo docker exec hail-db psql -U postgres -d hail -c 'DROP ROLE IF EXISTS hail_site_login, hail_publish_login'
+```
+
+Remove the `website` block from the settings, and the OAuth App at GitHub. `npx wrangler@4.177.0 delete` in the folder `deploy/cloudflare` removes the site with everything that it stored. Settings that were changed on the website stay in force until `sudo hail-admin config reset-website --yes`.
+
+## 16. Daily use
 
 Run `hail doctor` after changes and inspect the service and timer states. Review `hail status` for an individual pull request and `hail breaker list` when an agent is paused. Use `hail tick` only for installations intentionally scheduled instead of running a worker continuously.
 
 **It worked when** `hail doctor` has no problem lines and both worker and timers are active.
 
-## 16. Update
+## 17. Update
 
 Stopping waits for the running job, which can take as long as a run of an agent. The first command keeps the version that works now, and only when none is kept: after a failed update the good one stays in the file, however often you repeat this.
 
@@ -602,6 +774,14 @@ sudo systemctl start hail-backup.service &&
 ```
 
 The commands stop at the first one that fails. **Go on only when the doctor has no problem line other than `worker`,** which is stopped at that moment; otherwise go back as described below.
+
+With the website, renew its database account as well. Without this it shows nothing or stops:
+
+```sh
+sudo docker exec -i hail-db psql -q -v ON_ERROR_STOP=1 -U postgres -d hail < /opt/hail/deploy/postgres/reader.sql
+```
+
+Then restart `hail-site` when you use A. For B upload the site again from an updated copy, with `npx wrangler@4.177.0 deploy`.
 
 The scripts and units are copies, so install them again. This also sets the paths of step 9; if you changed a unit yourself, do that again:
 
@@ -631,9 +811,9 @@ sudo git -C /opt/hail switch --detach "$(sudo cat /etc/hail/previous-version)" &
   sudo hail-admin doctor
 ```
 
-Then install the scripts and units as above, from the old version, and start them. Each migration file is applied whole or not at all. When some were applied and the old version has a problem with the database, keep the worker stopped and [ask for help](https://github.com/skmeridian/project-hail/discussions). Restore the dump only as the last way: Hail would do again what the dump does not know of. `sudo git -C /opt/hail switch main` goes forward again; do that before the next update.
+Then install the scripts and units as above, from the old version, and start them. Each migration file is applied whole or not at all. When some were applied and the old version has a problem with the database, keep the worker stopped and [ask for help](https://github.com/skmeridian/project-hail/discussions). Restore the dump only as the last way: see [after a restore](deployment.md#backup-and-watch). `sudo git -C /opt/hail switch main` goes forward again; do that before the next update.
 
-## 17. Trouble
+## 18. Trouble
 
 | Symptom                                | Check                                                                                                                   |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -645,9 +825,9 @@ Then install the scripts and units as above, from the old version, and start the
 
 **It worked when** the failing check is resolved and a new `hail doctor` run has no problem line for it.
 
-## 18. Removal
+## 19. Removal
 
-Stop timers and workers, then remove only the Hail units, files, database and users. First preserve a dump if needed.
+With the website, [switch it off](#switch-it-off) first. Stop timers and workers, then remove only the Hail units, files, database and users. First preserve a dump if needed.
 
 ```sh
 sudo systemctl disable --now hail-worker@agent hail-backup.timer hail-watch.timer

@@ -47,6 +47,21 @@ const codes = (raw: unknown, ...changes: SiteChange[]): string[] => {
   return judged.ok ? [] : judged.problems.map(({ code }) => code);
 };
 
+it("offers for each choice exactly what the configuration knows", () => {
+  const words = ["low", "medium", "high", "max", "xhigh", "split", "ask", "propose", "never"];
+  const chosen = SITE_SETTINGS.filter(({ options }) => options !== undefined);
+  assert.equal(chosen.length, 7);
+  for (const { path, options = [] } of chosen) {
+    const valid = [...words, "labels", "always", "none"].filter(
+      (word) =>
+        !checkConfig(overlay(file(), [change(path, word)], NOW)).problems.some(
+          (issue) => issue.path.endsWith(path) && /option|one of/iu.test(issue.message),
+        ),
+    );
+    assert.deepEqual(new Set(valid), new Set(options), path);
+  }
+});
+
 describe("settings changed on the website", () => {
   it("can be these and no others", () => {
     assert.deepEqual(SITE_SETTINGS.map(({ path, guard }) => `${path} ${guard}`).sort(), [

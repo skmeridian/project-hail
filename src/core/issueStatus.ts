@@ -51,6 +51,11 @@ export interface IssueFacts {
   readonly reason: string | null;
   /** When a maintainer set the build label, as the code host said. */
   readonly optedAt: Date | null;
+  /** What happened and when, newest first. Only events whose own time is stored. */
+  readonly path?: readonly {
+    readonly step: "opted-in" | "planned" | "built";
+    readonly at: Date;
+  }[];
   /** The last change of the row. */
   readonly updatedAt: Date;
   readonly nextTryAt: Date | null;

@@ -123,6 +123,9 @@ function setup(
       ? {}
       : {
           changes: {
+            key: `ed25519-private:${Buffer.alloc(32, 1).toString("base64url")}`,
+            keep: () => Promise.resolve("kept"),
+            history: () => Promise.resolve([]),
             heard: () => {
               options.events?.push("heard");
               if (options.failingHeard === true) return Promise.reject(new Error("unavailable"));
@@ -658,6 +661,20 @@ describe("website site core", () => {
     assert.match(result, /&lt;script&gt;bad\(\)&lt;\/script&gt;/u);
     assert.match(result, /not on record/u);
     assert.match(result, /Model/iu);
+  });
+
+  it("lists what happened in plain words, and nothing when nothing is known", () => {
+    const item = {
+      ...entry,
+      path: [{ step: "built" as const, at: NOW }],
+    };
+    const view = { ...snapshot, pullRequests: { total: 1, shown: 1, counts: {}, entries: [item] } };
+    const shown = itemPage(view, item, { now: NOW });
+    assert.match(shown, /What happened/u);
+    assert.match(shown, /The change was built, <time/u);
+    assert.doesNotMatch(shown, /<script/u);
+    const absent = itemPage(view, { ...item, path: [] }, { now: NOW });
+    assert.doesNotMatch(absent, /What happened/u);
   });
 
   it("refuses an older concurrent report after the newer one has committed", async () => {

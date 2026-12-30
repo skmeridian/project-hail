@@ -1,5 +1,9 @@
 import type { CloudflareDurableObjectState, CloudflareEnv } from "./runtime.js";
 import { APP_MAX_BYTES, APP_ROUTES } from "../../src/web/appRoutes.js";
+import { isPrivateKey } from "../../src/web/changeMessage.js";
+import { SETTING_MAX_BYTES, SETTING_ROUTES } from "../../src/web/settingRoutes.js";
+import type { KeepResult, KeptChange } from "../../src/web/settingRoutes.js";
+import type { KeptRow } from "../../src/web/changeHistory.js";
 import { createSite } from "../../src/web/site.js";
 import type { SiteRequest, SiteSettings, Stored } from "../../src/web/site.js";
 import { MAX_BYTES } from "../../src/web/wire.js";
@@ -23,6 +27,12 @@ interface StoredWire {
   readonly readAt: string;
   readonly arrivedAt: string;
 }
+
+/** Hail follows no change that is older. */
+const HOUR_MS = 60 * 60_000;
+const MOST_WAITING = 50;
+/** In an hour. */
+const MOST_PER_ACCOUNT = 20;
 
 const EMPTY_HEADERS = {
   "cache-control": "no-store",
@@ -123,8 +133,18 @@ export class HailSiteStore {
     let body: Uint8Array | undefined;
     const report = request.method === "PUT" && url.pathname === "/snapshot";
     const { apps = false } = settingsOf(this.env);
-    if (report || (apps && request.method === "POST" && APP_ROUTES.has(url.pathname))) {
-      const read = await readBounded(request, report ? MAX_BYTES : APP_MAX_BYTES);
+    const { HAIL_WEBSITE_CHANGES: changes, HAIL_WEBSITE_CHANGE_KEY: key = "" } = this.env;
+    const mayAsk = changes === "on" && isPrivateKey(key);
+    const isPost = request.method === "POST";
+    const most = report
+      ? MAX_BYTES
+      : isPost && apps && APP_ROUTES.has(url.pathname)
+        ? APP_MAX_BYTES
+        : isPost && mayAsk && SETTING_ROUTES.has(url.pathname)
+          ? SETTING_MAX_BYTES
+          : 0;
+    if (most > 0) {
+      const read = await readBounded(request, most);
       if (read === null) {
         if (report) console.log(JSON.stringify({ event: "site.report.refused", status: 413 }));
         return responseOf({ status: 413, body: "", headers: EMPTY_HEADERS }, false);
@@ -161,9 +181,50 @@ export class HailSiteStore {
           }
           return choice.result;
         }),
-      ...(this.env.HAIL_WEBSITE_CHANGES === "on"
+      ...(mayAsk
         ? {
             changes: {
+              key,
+              keep: (change: KeptChange): Promise<KeepResult> =>
+                this.state.storage.transaction(async () => {
+                  const { sql } = this.state.storage;
+                  const at = change.at.getTime();
+                  const [count] = sql
+                    .exec(
+                      `SELECT COALESCE(SUM(state = 'waiting'), 0) AS waiting,
+                              COALESCE(SUM(account = ?), 0) AS own FROM change WHERE at > ?`,
+                      ...[change.account, at - HOUR_MS],
+                    )
+                    .toArray() as readonly { readonly waiting: number; readonly own: number }[];
+                  if ((count?.waiting ?? 0) >= MOST_WAITING) return "full";
+                  if ((count?.own ?? 0) >= MOST_PER_ACCOUNT) return "too-many";
+                  sql.exec(
+                    `INSERT INTO change (id, account, at, raw, signature, before)
+                     VALUES (?, ?, ?, ?, ?, ?)`,
+                    ...[change.id, change.account, at],
+                    ...[change.raw, change.signature, change.before],
+                  );
+                  await this.scheduleAlarm();
+                  return "kept";
+                }),
+              history: (now: Date): Promise<readonly KeptRow[]> => {
+                const rows = this.state.storage.sql
+                  .exec(
+                    `SELECT id, account, at, raw, before, state, reason, settled_at AS settledAt
+                       FROM change WHERE at > ? ORDER BY at DESC, id LIMIT 100`,
+                    now.getTime() - 30 * 24 * HOUR_MS,
+                  )
+                  .toArray() as readonly (Omit<KeptRow, "at" | "settledAt"> & {
+                  readonly at: number;
+                  readonly settledAt: number | null;
+                })[];
+                return Promise.resolve(
+                  rows.map(({ at, settledAt, ...row }) => ({
+                    ...{ ...row, at: new Date(at) },
+                    settledAt: settledAt === null ? null : new Date(settledAt),
+                  })),
+                );
+              },
               heard: (results: SiteFacts["results"]): Promise<void> =>
                 this.state.storage.transaction(() => {
                   for (const { id, state, reason, at } of results)
@@ -180,7 +241,7 @@ export class HailSiteStore {
                   this.state.storage.sql
                     .exec(
                       "SELECT id, raw, signature FROM change WHERE state = 'waiting' AND at > ? ORDER BY at, id LIMIT 20",
-                      now.getTime() - 60 * 60_000,
+                      now.getTime() - HOUR_MS,
                     )
                     .toArray() as readonly WaitingChange[],
                 ),
@@ -228,6 +289,7 @@ export class HailSiteStore {
       headers: {
         cookie: request.headers.get("cookie") ?? undefined,
         origin: request.headers.get("origin") ?? undefined,
+        "content-type": request.headers.get("content-type") ?? undefined,
         ...appHeaders(request.headers),
         "x-hail-time": request.headers.get("x-hail-time") ?? undefined,
         "x-hail-signature": request.headers.get("x-hail-signature") ?? undefined,

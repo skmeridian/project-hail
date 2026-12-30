@@ -17,6 +17,14 @@
 | `pageParts.ts`       | The words and rows that status, health and item pages share                   |
 | `statusPageStyle.ts` | The style, and the `Content-Security-Policy` that allows it and nothing else  |
 | `wire.ts`            | Strict envelope encoding, size fitting and field-by-field parsing             |
+| `settingWords.ts`    | Plain words for every setting, value and source                               |
+| `settingsPage.ts`    | `settingsPage`: the website settings overview                                 |
+| `settingForm.ts`     | `settingForm` and `readForm`: setting controls and bounded form parsing       |
+| `settingRoutes.ts`   | The addresses where people change settings, and who may use them              |
+| `changeHistory.ts`   | What people asked for, read back, and what takes it back                      |
+| `historyPage.ts`     | "Earlier changes": the last 30 days, what became of each, and undo            |
+| `changePage.ts`      | "What changes": the last page before a change is sent                         |
+| `changeDraft.ts`     | What a person saw and asks for, signed, between looking and confirming        |
 | `changeAnswer.ts`    | Strict, bounded answer format for opaque signed website changes               |
 | `signature.ts`       | HMAC-SHA-256 signing and constant-time verification over raw bytes            |
 | `changeMessage.ts`   | Ed25519 verification of exact, bounded website change messages before parsing |
@@ -26,7 +34,7 @@
 | `silence.ts`         | When a mail is due because reports stopped or came back, and its text         |
 
 - The page shows only what is in the snapshot. What may be in it is decided in one place, `src/core/statusSnapshot.ts`.
-- Every value goes through `html` of `src/util/html.ts`, which escapes it. No script, no form, no outside address.
+- Every value goes through `html` of `src/util/html.ts`, which escapes it. No script and no outside address. A form leads only to this site.
 - A snapshot older than 10 minutes is marked. One older than an hour, or more than 5 minutes ahead of the clock, says nothing about now, so its entries are not shown.
 - An optional receiver arrival time is the page's freshness clock. The source `readAt` remains in the envelope for ordering and remains the page's clock when no arrival time is supplied.
 - A wire envelope has schema 1, at most 100 views, and a reader id can occur in only one view. The receiver checks the signature against the unparsed bytes before it parses the bounded JSON. Every object is strict, strings, numbers and lists have fixed limits, and parser errors identify only a fixed reason and field path.

@@ -103,6 +103,51 @@ describe("status wire envelope", () => {
     );
   });
 
+  it("accepts older entries without a path and rejects hostile or unordered path values", () => {
+    const olderEntry = Object.fromEntries(Object.entries(entry).filter(([key]) => key !== "path"));
+    const old = parse({
+      ...envelope,
+      views: [
+        {
+          readers: ["123"],
+          snapshot: {
+            ...snapshot,
+            pullRequests: { ...snapshot.pullRequests, entries: [olderEntry] },
+          },
+        },
+      ],
+    });
+    assert.ok(old.ok);
+    if (old.ok)
+      assert.equal(old.envelope.views[0]?.snapshot.pullRequests.entries[0]?.path, undefined);
+    for (const path of [
+      [{ step: "secret", at: AT }],
+      [{ step: "built", at: "not a time" }],
+      [
+        { step: "built", at: new Date(AT.getTime() + 1) },
+        { step: "planned", at: AT },
+      ],
+      Array.from({ length: 21 }, () => ({ step: "built", at: AT })),
+    ]) {
+      const candidate = { ...entry, path };
+      assert.equal(
+        parse({
+          ...envelope,
+          views: [
+            {
+              readers: ["123"],
+              snapshot: {
+                ...snapshot,
+                pullRequests: { ...snapshot.pullRequests, entries: [candidate] },
+              },
+            },
+          ],
+        }).ok,
+        false,
+      );
+    }
+  });
+
   it("checks every field in the optional changes block", () => {
     const changes = {
       revision: 1,

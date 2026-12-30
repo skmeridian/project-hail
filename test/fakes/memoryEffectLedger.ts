@@ -21,12 +21,14 @@ export type LeaseCheck = (lease: Lease) => boolean | Promise<boolean>;
 export class MemoryEffectLedger implements EffectLedger {
   private readonly rows = new Map<string, Omit<EffectRecord, "readAt">>();
   private readonly staleMs: number;
+  readonly looksFirst: boolean;
 
   constructor(
     private readonly clock: Pick<Clock, "now">,
     private readonly leaseHolds: LeaseCheck = () => true,
     options: EffectLedgerOptions = {},
   ) {
+    this.looksFirst = options.looksFirst ?? false;
     this.staleMs =
       Math.max(1, options.staleReservationSeconds ?? DEFAULT_STALE_RESERVATION_SECONDS) * 1000;
   }

@@ -32,4 +32,4 @@ The main guide uses polling and no inbound endpoint. Hail also has `hail serve`,
 
 ## Data and secrets
 
-A Postgres dump does not contain the App key, environment file, configuration, agent sign-ins, or work directories. Keep those under separate access controls. A second encrypted backup copy outside the host and an alert delivered from outside the host are not built yet. A restore can repeat effects when the effect row is missing; review [deployment](deployment.md) before restoring a production database.
+A Postgres dump does not contain the App key, environment file, configuration, agent sign-ins, or work directories. Keep those under separate access controls. A second encrypted backup copy outside the host and an alert delivered from outside the host are not built yet. Before you restore the real database, read [what a restore loses](deployment.md#backup-and-watch).
