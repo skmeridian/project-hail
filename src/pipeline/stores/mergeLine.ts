@@ -10,6 +10,10 @@ const LINE_LOCK_SPACE = 4_241_004;
 const repoOf = (key: string): string => `regexp_replace(${key}, '#[0-9]+', '')`;
 /** The kind is written out, so that the partial index of migration 155 is used. */
 const IN_REPO = `kind = '${MERGE_LINE_EFFECT}' AND ${repoOf("thread_key")} = ${repoOf("$1::text")}`;
+/** The place a person gave a pull request, before all others; without one they go by time. */
+const rankOf = (key: string): string =>
+  `COALESCE((SELECT CASE o.order_kind WHEN 'next' THEN 0 WHEN 'position' THEN o.order_position END
+     FROM thread o WHERE o.thread_key = ${key}), 2147483647)`;
 const OWN = `thread_key = $1 AND kind = '${MERGE_LINE_EFFECT}' AND key = '${LINE_KEY}'`;
 
 /**
@@ -45,9 +49,9 @@ export class PgMergeLineStore implements MergeLineStore {
            ((extract(epoch FROM clock_timestamp()) - (detail->>'turn')::numeric) * 1000)::float8 AS "heldForMs"
          FROM effect
          WHERE ${IN_REPO} AND thread_key <> $1 AND detail->>'base' = $2
-           AND ((detail->>'since')::numeric, thread_key)
-             < (SELECT (detail->>'since')::numeric, thread_key FROM effect WHERE ${OWN})
-         ORDER BY (detail->>'since')::numeric, thread_key`,
+           AND (${rankOf("effect.thread_key")}, (detail->>'since')::numeric, thread_key)
+             < (SELECT ${rankOf("$1")}, (detail->>'since')::numeric, thread_key FROM effect WHERE ${OWN})
+         ORDER BY ${rankOf("effect.thread_key")}, (detail->>'since')::numeric, thread_key`,
         [threadKey, base],
       );
       return rows;
@@ -81,6 +85,15 @@ export class PgMergeLineStore implements MergeLineStore {
     });
   }
 
+  async notNow(threadKey: string): Promise<boolean> {
+    const { rows } = await this.db.retry("replay-safe", () =>
+      this.db.query("SELECT 1 FROM thread WHERE thread_key = $1 AND order_kind = 'not-now'", [
+        threadKey,
+      ]),
+    );
+    return rows.length > 0;
+  }
+
   leave(threadKey: string): Promise<boolean> {
     return this.locked(threadKey, async (tx) => {
       const gone = await tx.query<{ placed: boolean }>(
@@ -99,6 +112,13 @@ export class PgMergeLineStore implements MergeLineStore {
          WHERE ${OWN} AND detail->>'turn' = $2`,
         [seen.threadKey, seen.turn, skipped],
       );
+      if (rowCount > 0 && skipped) {
+        await tx.query(
+          `UPDATE thread SET order_kind = NULL, order_position = NULL, ordered_by = NULL, ordered_at = NULL
+           WHERE thread_key = $1 AND order_kind IS NOT NULL`,
+          [seen.threadKey],
+        );
+      }
       return rowCount > 0;
     });
   }

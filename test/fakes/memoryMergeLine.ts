@@ -18,6 +18,8 @@ const repoOf = (threadKey: string): string => threadKey.replace(/#[0-9]+/u, "");
 /** The merge line in memory. It passes the same suite as the one on Postgres. */
 export class MemoryMergeLine implements MergeLineStore {
   readonly rows = new Map<string, Row>();
+  /** What a person set: 0 is next, a position counts from 1, null is not now. */
+  readonly given = new Map<string, number | null>();
   private readonly lost = new Map<string, string>();
   private turns = 0;
 
@@ -35,8 +37,12 @@ export class MemoryMergeLine implements MergeLineStore {
     this.rows.set(threadKey, { ...at, ...place });
     const earlier = [...this.rows]
       .filter(([key, row]) => repoOf(key) === repoOf(threadKey) && row.base === at.base)
-      .filter(([, row]) => row.turn < place.turn)
-      .sort(([, a], [, b]) => a.turn - b.turn)
+      .map(([key, row]) => [key, row, this.given.get(key) ?? Infinity] as const)
+      .filter(([, row, rank]) => {
+        const own = this.given.get(threadKey) ?? Infinity;
+        return rank < own || (rank === own && row.turn < place.turn);
+      })
+      .sort(([, a, x], [, b, y]) => (x === y ? a.turn - b.turn : x - y))
       .map(([key, { paths, head, from, behind }]) => ({
         ...{ threadKey: key, paths, head, waits: behind !== undefined },
         ...{ heldForMs: now - from[0], turn: String(from[1]) },
@@ -65,12 +71,19 @@ export class MemoryMergeLine implements MergeLineStore {
       return Promise.resolve(false);
     }
     this.rows.delete(seen.threadKey);
-    if (skipped) this.lost.set(seen.threadKey, seen.turn);
+    if (skipped) {
+      this.lost.set(seen.threadKey, seen.turn);
+      this.given.delete(seen.threadKey);
+    }
     return Promise.resolve(true);
   }
 
   skipped(threadKey: string): Promise<string | null> {
     return Promise.resolve(this.lost.get(threadKey) ?? null);
+  }
+
+  notNow(threadKey: string): Promise<boolean> {
+    return Promise.resolve(this.given.get(threadKey) === null);
   }
 
   leave(threadKey: string): Promise<boolean> {

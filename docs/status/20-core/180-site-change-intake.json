@@ -1,0 +1,9 @@
+{
+  "item": "Signed changes from the website: form, check and waiting table",
+  "level": "unit",
+  "wired": "no",
+  "date": "2026-12-29",
+  "evidence": ["test/web/changeMessage.test.ts", "test/core/siteChanges.dbtest.ts"],
+  "limits": "The website does not send any yet.",
+  "covers": []
+}

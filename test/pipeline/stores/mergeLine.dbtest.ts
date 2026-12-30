@@ -17,10 +17,22 @@ describe("the merge line on Postgres", () => {
     await scratch.close();
   });
   beforeEach(async () => {
-    await scratch.db.query("TRUNCATE effect");
+    await scratch.db.query("TRUNCATE effect, thread CASCADE");
   });
   const fence = unfenced("store tests without an owner");
-  mergeLineSuite(() => new PgMergeLineStore(scratch.db, { fence }));
+  mergeLineSuite(
+    () => new PgMergeLineStore(scratch.db, { fence }),
+    async (_line, threadKey, place) => {
+      const [repo = "", number] = threadKey.split("#");
+      await new PgThreadStore(scratch.db, { fence }).ensure(threadKey, repo, Number(number));
+      await scratch.db.query(
+        `UPDATE thread SET ordered_by = '1001', ordered_at = now(), order_position = NULLIF($2::int, 0),
+           order_kind = CASE WHEN $2::int IS NULL THEN 'not-now' WHEN $2::int = 0 THEN 'next' ELSE 'position' END
+         WHERE thread_key = $1`,
+        [threadKey, place],
+      );
+    },
+  );
 
   it("still knows who waits for it when the repository of the one in front was renamed", async () => {
     const threads = new PgThreadStore(scratch.db, { fence });

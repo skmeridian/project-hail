@@ -106,6 +106,8 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `253_plan_answer.sql`            | Stores the bounded raw and final planner answer by stable run id; follows the immutable build item and its retention.                                                                             | `src/core/planAnswers.ts`                               |
 | `255_build_result.sql`           | Stores checked build bundles by immutable issue, round and commit; verifies their digest and removes them with finished build items.                                                              | `src/core/buildResultsPg.ts`                            |
 | `258_build_item_pull.sql`        | Index on the pull request of a build, for the gate and the usage ledger.                                                                                                                          | `src/core/buildItemsPg.ts`                              |
+| `260_site_change.sql`            | `site_change`: signed website messages waiting for a later decision, bounded raw data and a partial waiting index                                                                                 | `src/core/siteChanges.ts`                               |
+| `261_thread_order.sql`           | `thread`: the place in the merge line that a person gave a pull request, and who gave it                                                                                                          | `src/core/siteChanges.ts`, `stores/mergeLine.ts`        |
 
 ## Status
 

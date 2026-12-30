@@ -4,7 +4,11 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { SETTINGS_WITHOUT_EFFECT, valuesAt } from "../../src/config/checks/noEffect.js";
+import {
+  noEffectWarnings,
+  SETTINGS_WITHOUT_EFFECT,
+  valuesAt,
+} from "../../src/config/checks/noEffect.js";
 import { checkConfig } from "../../src/config/check.js";
 import { toJsonSchema } from "../../src/config/jsonSchema.js";
 import { parseConfig } from "../../src/config/parse.js";
@@ -113,6 +117,15 @@ const GITLAB = {
 };
 
 describe("the list of settings without effect", () => {
+  it("warns when website changes are enabled without allowed accounts", () => {
+    const config = parseConfig(minimal({ website: { changes: { enabled: true } } }));
+    assert.ok(
+      noEffectWarnings(config).some(
+        ({ path, message }) =>
+          path === "website.changes.accounts" && message.includes("nobody can change"),
+      ),
+    );
+  });
   it("holds every setting whose name appears nowhere in the code that could act on it", () => {
     // Two fill `authz.roles` inside the loader. `tenant_id` belongs to a kind of forge the start refuses.
     const elsewhere = ["maintainers", "command_authors", "tenant_id", "loosen"];

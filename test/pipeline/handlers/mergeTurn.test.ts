@@ -140,6 +140,42 @@ describe("the merge order", () => {
     assert.equal(await s.says(c), "goes");
   });
 
+  it("follows the order a person gave, also for those that wait already, and without a circle", async () => {
+    const s = scene();
+    const [a, b, c] = [s.open("x"), s.open("x"), s.open("x")];
+    for (const pr of [a, b, c]) await s.look(pr);
+    s.h.mergeLine.given.set(s.h.threadKey(c.ref), 0);
+    // `a` was in front and `c` waited for it. Whoever looks first, one goes.
+    assert.deepEqual([await s.says(a), await s.says(b)], ["merge-turn", "merge-turn"]);
+    assert.equal(await s.says(c), "goes");
+    assert.deepEqual(await s.close(c), [a.ref.number, b.ref.number]);
+    assert.deepEqual([await s.says(b), await s.says(a)], ["merge-turn", "goes"]);
+  });
+
+  for (const order of ["overlap", "off"] as const) {
+    it(`does not merge what a person marked "not now", and lets the others go (${order})`, async () => {
+      const s = scene(order);
+      const [a, b] = [s.open("x"), s.open("x")];
+      await s.look(a);
+      await s.look(b);
+      s.h.mergeLine.given.set(s.h.threadKey(a.ref), null);
+      const look = await s.look(a);
+      assert.deepEqual([look.says, look.notices], ["not-now", 0]);
+      assert.deepEqual(look.wakes, order === "overlap" ? [b.ref.number] : []);
+      assert.equal(await s.says(b), "goes");
+      s.h.mergeLine.given.delete(s.h.threadKey(a.ref));
+      assert.equal(await s.says(a), order === "overlap" ? "merge-turn" : "goes");
+    });
+  }
+
+  it("tries again when it cannot tell whether a person said not now", async () => {
+    const s = scene("off");
+    const pr = s.open("x");
+    s.h.mergeLine.notNow = () => Promise.reject(new TransientError("invented"));
+    const { says } = await s.look(pr);
+    assert.notEqual(says, "goes");
+  });
+
   it("asks the code host nothing for one that is alone, and only for files when none is shared", async () => {
     const extra = async (others: number, gateReadsFiles: boolean): Promise<number[]> => {
       const count = async (order: ConflictOrder): Promise<number[]> => {

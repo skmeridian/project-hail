@@ -9,7 +9,11 @@ const at = (paths: readonly string[] | null = null, base = "main", head = "aaa")
 });
 
 /** What every {@link MergeLineStore} does, in memory and on Postgres. */
-export function mergeLineSuite(make: () => MergeLineStore): void {
+export function mergeLineSuite(
+  make: () => MergeLineStore,
+  /** What a person sets on the website: 0 is next, a position counts from 1, null is not now. */
+  give: (line: MergeLineStore, threadKey: string, place: number | null) => Promise<void>,
+): void {
   const keys = async (line: MergeLineStore, key: string, base = "main") =>
     (await line.join(key, at(null, base))).map(({ threadKey }) => threadKey);
 
@@ -22,6 +26,34 @@ export function mergeLineSuite(make: () => MergeLineStore): void {
     assert.deepEqual(await keys(line, A), [], "asking again costs it no place");
     assert.deepEqual(await keys(line, C), [A, B]);
     assert.deepEqual(await keys(line, B), [A]);
+  });
+
+  it("puts those that a person ordered before all others, whenever they came", async () => {
+    const line = make();
+    for (const key of [A, B, C]) await line.join(key, at());
+    await give(line, C, 2);
+    assert.deepEqual([await keys(line, C), await keys(line, A)], [[], [C]]);
+    await give(line, B, 0);
+    assert.deepEqual([await keys(line, B), await keys(line, C)], [[], [B]]);
+    assert.deepEqual(await keys(line, A), [B, C]);
+  });
+
+  it("knows what a person does not want now", async () => {
+    const line = make();
+    assert.equal(await line.notNow(A), false);
+    await give(line, A, null);
+    await give(line, B, 0);
+    assert.deepEqual([await line.notNow(A), await line.notNow(B)], [true, false]);
+  });
+
+  it("takes the given place from one that held the others back too long", async () => {
+    const line = make();
+    await line.join(A, at());
+    await line.join(B, at());
+    await give(line, B, 0);
+    const [seen] = await line.join(A, at());
+    assert.ok(seen !== undefined && (await line.drop(A, seen, true)));
+    assert.deepEqual(await keys(line, B), [A], "it is at the end and not in front again");
   });
 
   it("forgets the files of one that got a new commit, and not its place", async () => {

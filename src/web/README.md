@@ -16,6 +16,7 @@
 | `statusPageStyle.ts` | The style, and the `Content-Security-Policy` that allows it and nothing else  |
 | `wire.ts`            | Strict envelope encoding, size fitting and field-by-field parsing             |
 | `signature.ts`       | HMAC-SHA-256 signing and constant-time verification over raw bytes            |
+| `changeMessage.ts`   | Ed25519 verification of exact, bounded website change messages before parsing |
 | `receive.ts`         | Ordered signature, parse and freshness checks, plus reader view lookup        |
 | `site.ts`            | HTTP-independent website routes, session checks, report receipt and rendering |
 | `localServer.ts`     | Plain HTTP in front of `site.ts` for `hail site`; one host, no request body   |

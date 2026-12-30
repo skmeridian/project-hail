@@ -69,6 +69,7 @@ import { followStops } from "./configNow.js";
 import { checkReadTokens } from "./readTokens.js";
 import { doubtingFence, repoIdentities } from "./repoIdentity.js";
 import { ComposeError } from "./runtime.js";
+import { settingsFileOf } from "./scheduled.js";
 import type { HostRuntime } from "./runtime.js";
 import { composeScans } from "./scans.js";
 import {
@@ -614,6 +615,7 @@ export async function composeWorker(
         const endDueWork = workerDueWork({
           ...{ config, clock, log, db, forges, mode: options.mode },
           ...{ capabilities: options.capabilities, host: runtime.hostname },
+          settingsFile: settingsFileOf(runtime, options.configOrigin),
           ...(window === undefined ? {} : { endsAt: window.endsAt }),
         });
         const summary = await worker.done.finally(() => endDueWork(stops > 0));

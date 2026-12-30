@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+
+import { loadConfig } from "../../config/load.js";
+import type { ConfigOrigin } from "../../config/load.js";
 import { routeRepo } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
 import { createTryAdvisoryLock } from "../../core/advisoryLock.js";
@@ -8,11 +12,14 @@ import { PgJobStore } from "../../core/queue.js";
 import { agreementName, heldRepoId } from "../../core/repoAgreements.js";
 import { retentionRules } from "../../core/retention.js";
 import { retentionTask } from "../../core/retentionTask.js";
+import { PgSiteChangeStore } from "../../core/siteChanges.js";
+import { readSiteTree } from "../../core/siteTree.js";
 import { reapStaleLeasesTask, runTick } from "../../core/tick.js";
 import type { TickReport } from "../../core/tick.js";
 import { PgTickSchedule } from "../../core/tickSchedule.js";
 import type { ScheduledTask } from "../../core/tickSchedule.js";
 import type { ProcessedEventStore, TickTask } from "../../core/types.js";
+import { prRefFromThreadKey } from "../../forge/types.js";
 import type { RepoRef } from "../../forge/types.js";
 import {
   PgPollCursorStore,
@@ -37,6 +44,7 @@ import {
   knownRepos,
 } from "../../pipeline/buildLookTask.js";
 import { createReconcileTask } from "../../pipeline/reconcileTask.js";
+import { lookNow } from "../../pipeline/handlers/mergeTurn.js";
 import { createHoldReminderTask, dueReminders } from "../../pipeline/holdReminderTask.js";
 import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
@@ -49,6 +57,12 @@ import { composeMetrics } from "./metrics.js";
 import { ComposeError } from "./runtime.js";
 import type { HostRuntime } from "./runtime.js";
 import { requestReserve } from "./requestReserve.js";
+import {
+  SITE_CHANGES_EVERY_MS,
+  SITE_CHANGES_TASK_ID,
+  createSiteChangesTask,
+} from "./siteChangesTask.js";
+import type { SettingsFile } from "./siteChangesTask.js";
 import { stopReminderMs } from "./stopReminder.js";
 
 /** The processed-event record on the core database type; the store's own type is wider, its values are text and dates. */
@@ -102,6 +116,53 @@ export function retentionTaskOf(config: HailConfig, { db }: Pick<ProcessBase, "d
     query: (text: string, values: unknown[] = []) => db.query(text, values as readonly SqlParam[]),
   };
   return retentionTask(rows, retentionRules(toRetentionDays(config)), config.cleanup.batch_size);
+}
+
+/** The configuration file again, as it is on disk when it is called. */
+export function settingsFileOf(
+  { env, files }: Pick<HostRuntime, "env" | "files">,
+  origin?: ConfigOrigin,
+): SettingsFile {
+  const from = origin?.kind === "file" ? { path: origin.path } : {};
+  return () => loadConfig({ env, files, ...from });
+}
+
+/** The changes that people made on the website, where the file allows any. */
+export function siteChangeTasksOf(
+  config: HailConfig,
+  { db, forges }: TaskBase,
+  file: SettingsFile | undefined,
+): TickTask[] {
+  const { push, changes } = config.website ?? {};
+  if (file === undefined || push === undefined || changes?.enabled !== true) return [];
+  if (changes.public_keys.length === 0) return [];
+  return [
+    createSiteChangesTask({
+      ...{ file, store: new PgSiteChangeStore(db), tree: () => readSiteTree(db) },
+      async repoIdOf(repo) {
+        const id = (await forges.get(repo.forgeId).repo.stableId?.(repo)) ?? null;
+        if (id === null) throw new Error("this code host gave no id");
+        return id;
+      },
+      async lookAgain(threadKey, head) {
+        const { forgeId, slug } = prRefFromThreadKey(threadKey, forges.defaultForgeId)?.repo ?? {};
+        if (forgeId === undefined || slug === undefined) return;
+        const id = `tick:${threadKey}:${SITE_CHANGES_TASK_ID}:${randomUUID()}`;
+        await ingestQueueOf(config, db).ingest(
+          {
+            deliveryId: forgeId === forges.defaultForgeId ? id : `${forgeId}:${id}`,
+            ...{ forgeId, event: "tick", action: SITE_CHANGES_TASK_ID, repo: slug, payload: {} },
+          },
+          [lookNow(threadKey, head)],
+        );
+      },
+      async permissionOf(repo, id) {
+        const lookup = forges.get(repo.forgeId).permissionLookup;
+        if (lookup === undefined) throw new Error("this code host tells no rights");
+        return lookup.permissionOf(repo, { id, login: "" });
+      },
+    }),
+  ];
 }
 
 /**
@@ -344,10 +405,11 @@ export async function runPollOnce(
 export async function runScheduled(
   config: HailConfig,
   runtime: HostRuntime,
-  options: { readonly schema?: string } = {},
+  options: { readonly schema?: string; readonly origin?: ConfigOrigin } = {},
 ): Promise<TickReport> {
   const base = await composeBase(config, runtime, options);
   return runTasks("tick", config, base, runtime, [
+    ...siteChangeTasksOf(config, base, settingsFileOf(runtime, options.origin)),
     ...pollTasksOf(config, base).map(({ task }) => task),
     ...queueTasksOf(config, base),
     unseenTaskOf(config, base),
@@ -366,8 +428,16 @@ const HOUR_MS = 60 * 60_000;
  * The scheduled work a worker does by itself, with how often it is due. The
  * worker takes back stale jobs on its own, more often than this.
  */
-export function dueTasksOf(config: HailConfig, base: TaskBase): ScheduledTask[] {
+export function dueTasksOf(
+  config: HailConfig,
+  base: TaskBase,
+  file?: SettingsFile,
+): ScheduledTask[] {
   return [
+    ...siteChangeTasksOf(config, base, file).map((task) => ({
+      task,
+      everyMs: SITE_CHANGES_EVERY_MS,
+    })),
     ...pollTasksOf(config, base),
     { task: unseenTaskOf(config, base), everyMs: HOUR_MS },
     ...reconcileTasksOf(config, base).map((task) => ({ task, everyMs: HOUR_MS })),

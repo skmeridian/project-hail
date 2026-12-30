@@ -25,6 +25,18 @@ export const website = z.strictObject({
   changes: z
     .strictObject({
       enabled: z.boolean().default(false),
+      /** The public keys of the website, `ed25519-public:` and the key in base64url. Two, so that a key can be replaced. */
+      public_keys: z
+        .array(
+          z
+            .string()
+            .regex(
+              /^ed25519-public:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u,
+              "must be ed25519-public: and the key in base64url",
+            ),
+        )
+        .max(2)
+        .default([]),
       /** Account ids of the people who may change something. They need rights on the code host as well. Nothing calls it yet. */
       accounts: z
         .array(z.string().regex(/^\d{1,20}$/u, "must be an account id of at most 20 digits"))

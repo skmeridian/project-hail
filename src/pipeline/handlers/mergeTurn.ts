@@ -18,6 +18,12 @@ import { stepJob } from "./stages.js";
 /** Reason of the wait for a turn. Part of the log and metric contract. */
 export const TURN_REASON = "merge-turn";
 
+/** Reason of the wait that a person asked for on the website. Part of the same contract. */
+export const NOT_NOW_REASON = "not-now";
+
+/** The order wakes it when it changes. This is only the net under that. */
+const NOT_NOW_LOOK_MS = 12 * 60 * 60_000;
+
 /** Reason of the one comment on a pull request that lost its turn. */
 export const SKIPPED_REASON = "merge-turn-over";
 
@@ -44,7 +50,8 @@ export interface Turn {
   readonly wake: readonly NewJob[];
 }
 
-const lookNow = (threadKey: string, head: string): NewJob => {
+/** The gate's look at one whose place in the line may have changed. */
+export const lookNow = (threadKey: string, head: string): NewJob => {
   const job = stepJob("run.merge", threadKey, head);
   return { ...job, dedupeKey: `${job.dedupeKey}${TURN_LOOK}` };
 };
@@ -106,8 +113,12 @@ export async function skippedNote(
  * Invariants:
  * - It only ever turns a step into a wait. It never permits anything the
  *   gate did not, and the checks before the merge do not depend on it.
- * - Everybody waits only for somebody who was ready earlier, so there is no
- *   circle, and looks again by itself when that one's time is over.
+ * - What a person marked "not now" is neither merged nor brought up to date,
+ *   in every mode. Whether it is marked has to be readable: the job is tried
+ *   again when it is not.
+ * - Everybody waits only for somebody before it, and all look again when a
+ *   person changes the order. So there is no circle that lasts, and each looks
+ *   again by itself when that one's time is over.
  * - The one in front is believed only after a fresh look ({@link lookAt}).
  *   When its time is over it is skipped, and the next one holds the rest.
  * - It is an order, not a safety rule: when the line cannot be read, the
@@ -131,6 +142,16 @@ export async function inTurn(
   const { order } = setup;
   const applies = setup.merge.mode === "direct" && writeModeOf(scope.host, scope.repo) === "live";
   const wake: NewJob[] = [];
+  const goesOn =
+    decision.kind === "merge" || (decision.kind === "route" && lineMove(decision) === "turn");
+  if (line !== undefined && goesOn && (await line.notNow(threadKey))) {
+    const until = new Date(deps.clock.now().getTime() + NOT_NOW_LOOK_MS);
+    const message = "A person said that this one is not to be merged now.";
+    return {
+      decision: waitFor(NOT_NOW_REASON, message, until),
+      wake: await leaveLine({ mergeStep: deps }, threadKey),
+    };
+  }
   if (line === undefined || order === undefined || order.order === "off" || !applies) {
     return { decision, wake };
   }
@@ -255,10 +276,13 @@ async function lookAt(
 }
 
 /** A park and not a `wait`: the one in front wakes it, so it need not ask every few minutes. */
-function turnWait(expiresAt: Date): GateDecision {
+const turnWait = (expiresAt: Date): GateDecision =>
+  waitFor(TURN_REASON, "Another pull request for the same base branch goes first.", expiresAt);
+
+function waitFor(reason: string, message: string, expiresAt: Date): GateDecision {
   const blocker: Blocker = {
-    ...{ predicate: "merge-line", reason: TURN_REASON, stop: "park", expiresAt },
-    message: "Another pull request for the same base branch was ready first.",
+    ...{ predicate: "merge-line", reason, stop: "park", expiresAt },
+    message,
   };
   return { kind: "park", blocker, blockers: [blocker], notice: false };
 }
