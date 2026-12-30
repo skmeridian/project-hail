@@ -47,7 +47,7 @@ describe("website settings page", () => {
     const foreign = { ...facts, settings: [...facts.settings, { ...first, repo: OTHER }] };
     const page = settingsPage(foreign, { now, repo: null, repositories: ["octo-org/widgets"] });
     assert.match(page, /&lt;script&gt;/u);
-    assert.doesNotMatch(page, /<script>/u);
+    assert.doesNotMatch(page, /<script/iu);
     assert.doesNotMatch(page, /gadgets/u);
     assert.match(page, /Changing these needs admin rights in every repository/u);
     assert.match(page, /href="\/settings\?repo=octo-org%2Fwidgets"/u);
