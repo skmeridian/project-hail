@@ -92,7 +92,6 @@ export const HANDLER_FACTORIES: Readonly<Record<JobKind, HandlerFactory>> = {
   "reconcile.repo": reconcileHandler,
 
   "run.notice": noticeHandler,
-  // Ingest does not enqueue this while BUILD_LOOK_INTAKE is off.
   "run.build-look": buildLookHandler,
 };
 

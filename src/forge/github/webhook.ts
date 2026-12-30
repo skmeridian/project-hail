@@ -32,8 +32,6 @@ export interface GitHubWebhookOptions {
    * renamed, an id cannot. An event is self-authored when either matches.
    */
   readonly selfAccountIds?: readonly string[];
-  /** Intake gate for issue comments and lifecycle events. */
-  readonly buildLook?: boolean;
 }
 
 // A delivery id is a GUID today; the pattern only keeps separators and
@@ -107,7 +105,6 @@ export function createGitHubWebhookSource(options: GitHubWebhookOptions): Webhoo
         defaultForgeId: options.defaultForgeId,
         selfLogins,
         selfAccountIds,
-        ...(options.buildLook === undefined ? {} : { buildLook: options.buildLook }),
       });
     },
   };

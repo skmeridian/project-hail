@@ -203,9 +203,10 @@ describe("GitHub webhook source: comments and reviews", () => {
     );
   });
 
-  it("ignores comments on plain issues and deleted comments", () => {
-    const onIssue = issueCommentBody("created", { issue: { number: 7 } });
-    assert.equal(parse("issue_comment", onIssue), null);
+  it("ignores deleted comments, and a comment on a plain issue asks for a look at the issue", () => {
+    const repository = { full_name: "octo-org/widgets", id: 1 };
+    const onIssue = issueCommentBody("created", { issue: { number: 7 }, repository });
+    assert.equal(parse("issue_comment", onIssue)?.kind, "run.build-look");
     assert.equal(parse("issue_comment", issueCommentBody("deleted")), null);
   });
 

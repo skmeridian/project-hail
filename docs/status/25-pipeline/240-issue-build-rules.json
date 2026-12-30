@@ -1,8 +1,8 @@
 {
   "item": "Issue to pull request, the pure rules",
   "level": "unit",
-  "wired": "no",
-  "date": "2026-12-28",
+  "wired": "yes",
+  "date": "2026-12-29",
   "evidence": [
     "src/pipeline/build/mayBuild.ts",
     "src/pipeline/build/issueFacts.ts",
@@ -28,7 +28,8 @@
     "test/pipeline/build/issueReply.test.ts",
     "test/pipeline/build/issueNoticeText.test.ts",
     "test/pipeline/build/pullState.test.ts",
-    "test/config/build.test.ts"
+    "test/config/build.test.ts",
+    "test/e2e/issueToPull.dbtest.ts"
   ],
-  "limits": "Unit-tested pure rules and configuration. Covers opt-in history fact assembly, parent closure and parent-label provenance, row dependency fallback when the parent link is unread, repository issue ordering and planning-slot decisions, exact-digest approval, restored outsider edits in consent history, split completion and dependency states, comment author and last-editor provenance, issue reply commands with provenance and unread handling, bounded defanged issue notices, proof path classification, total attempts, push-time repository/issue/cancel checks, branch-relevant unread waits with known stops taking precedence, retained saved work, and the plan-to-row ruling after host validation and concerns. The handler of run.build-look calls the rules up to the open pull request; nothing starts it while the intake is off."
+  "limits": "Unit-tested pure rules and configuration. Covers opt-in history fact assembly, parent closure and parent-label provenance, row dependency fallback when the parent link is unread, repository issue ordering and planning-slot decisions, exact-digest approval, restored outsider edits in consent history, split completion and dependency states, comment author and last-editor provenance, issue reply commands with provenance and unread handling, bounded defanged issue notices, proof path classification, total attempts, push-time repository/issue/cancel checks, branch-relevant unread waits with known stops taking precedence, retained saved work, and the plan-to-row ruling after host validation and concerns. The handler of run.build-look calls the rules up to the merge. One test runs the real worker with Postgres, git and an invented GitHub from a labelled issue to the merge. Not run on GitHub."
 }

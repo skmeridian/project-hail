@@ -75,7 +75,13 @@ describe("a look at a labelled issue", () => {
     const s = await setup();
     s.issue(12);
     s.answers(PLAN);
-    assert.equal((await s.look()).reason, "build-planned");
+    const planned = await s.look();
+    assert.equal(planned.reason, "build-planned");
+    assert.deepEqual(
+      planned.queued.map((payload) => payload["issue"]),
+      [12],
+      "the build does not wait for the regular look",
+    );
     const row = await s.row(12);
     assert.deepEqual(
       [row.state, row.reason, row.planNumber, row.planBase, row.attempts, row.optedBy],

@@ -212,11 +212,8 @@ describe("build settings", () => {
     );
   });
 
-  it("warns when a setting changes, and stays quiet at the defaults", () => {
-    assert.deepEqual(warned({ enabled: false, label: "bot:build", attempts: 2 }), []);
-    assert.deepEqual(warned({ enabled: true }, "off"), []);
-    const changed = warned({ enabled: true, label: "ship" });
-    assert.ok(changed.some((path) => path.endsWith("build.enabled")));
-    assert.ok(changed.some((path) => path.endsWith("build.label")));
+  it("says of none of its settings that it has no effect", () => {
+    const paths = warned({ enabled: true, label: "ship", attempts: 3, max_parts: 4 });
+    assert.deepEqual(paths, []);
   });
 });

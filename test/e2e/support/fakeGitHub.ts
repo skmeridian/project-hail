@@ -43,8 +43,8 @@ export interface FakeGitHub {
 
 /** What the server answers, read on every request so a test can change the world between runs. */
 export interface FakeGitHubWorld {
-  /** The answer to a REST `GET`, by path without the API prefix and query. A string goes out as text, anything else as JSON. Undefined: not known. */
-  rest(path: string, accept: string): unknown;
+  /** The answer to a REST `GET`, by path without the API prefix. A string goes out as text, {@link NOT_THERE} as 404, anything else as JSON. Undefined: not known. */
+  rest(path: string, accept: string, query: URLSearchParams): unknown;
   /** The `data` of a GraphQL query. Undefined: not known. */
   graphql(query: string, variables: Readonly<Record<string, unknown>>): unknown;
   /** The bare repository behind `/<owner>/<name>.git`. */
@@ -68,6 +68,9 @@ export interface FakeGitHubWorld {
   /** Called when a `git receive-pack` process has exited. Absent on a read-only host. */
   onGitWrite?(): void;
 }
+
+/** The host knows the request, and the thing is not there. */
+export const NOT_THERE = Symbol("not there");
 
 const API = "/api/v3";
 
@@ -201,8 +204,12 @@ export async function startFakeGitHub(world: FakeGitHubWorld): Promise<FakeGitHu
       });
       return;
     }
-    const value = method === "GET" ? world.rest(path, request.headers.accept ?? "") : undefined;
+    const value =
+      method === "GET"
+        ? world.rest(path, request.headers.accept ?? "", url.searchParams)
+        : undefined;
     if (value === undefined) notKnown(`${method} ${path}`);
+    else if (value === NOT_THERE) json(404, { message: "Not Found" });
     else if (typeof value === "string") response.writeHead(200).end(value);
     else json(200, value);
   };

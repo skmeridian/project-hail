@@ -66,7 +66,7 @@ Subscribe the webhook (content type `application/json`) to exactly the events in
 | `check_suite`         | `completed`                                                                     | `check_suite`    | `<repository>:check_suite:<head commit>`  |
 | `workflow_run`        | `completed`                                                                     | `workflow_run`   | `<repository>:workflow_run:<head commit>` |
 
-While `BUILD_LOOK_INTAKE` is off, an `issues` event and a comment on an issue parse to `null` and are not enqueued. When it is on, they enqueue `run.build-look`, except a comment that Hail wrote itself. Everything else, including `ping`, parses to `null`. The native action is always kept in the event, so a handler can tell `ready_for_review` from `opened` and `enqueued` from `dequeued`.
+An `issues` event and a comment on an issue enqueue `run.build-look`, except a comment that Hail wrote itself. Everything else, including `ping`, parses to `null`. The native action is always kept in the event, so a handler can tell `ready_for_review` from `opened` and `enqueued` from `dequeued`.
 
 An event whose sender is one of the configured `selfAccountIds` or `selfLogins` is still returned, flagged `selfAuthored`, so the bot's own writes are recorded but never start work by themselves. Prefer account ids: a login can be renamed. A signature, event or delivery header sent more than once is refused.
 

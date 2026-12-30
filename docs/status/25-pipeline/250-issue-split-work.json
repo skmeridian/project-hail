@@ -1,13 +1,14 @@
 {
   "item": "Building the parts of an issue that is too big",
   "level": "unit",
-  "wired": "no",
+  "wired": "yes",
   "date": "2026-12-29",
   "evidence": [
     "src/pipeline/handlers/splitWork.ts",
     "src/pipeline/build/splitProgress.ts",
     "src/pipeline/build/partText.ts",
-    "test/pipeline/handlers/splitWork.test.ts"
+    "test/pipeline/handlers/splitWork.test.ts",
+    "test/e2e/issueToPull.dbtest.ts"
   ],
-  "limits": "Tested with a code host in memory, with the worker lost before and after every write. Not run on GitHub. Nothing starts it yet, because the intake is off."
+  "limits": "Tested with a code host in memory, with the worker lost before and after every write. The test with the real worker runs the same job, but with an issue that fits in one pull request. Not run on GitHub."
 }

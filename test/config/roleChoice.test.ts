@@ -176,17 +176,6 @@ describe("role choice in configuration", () => {
       ),
       ["beta cannot take review: this stand-in is given no model, and the agent names none"],
     );
-    const plan = checkConfig(
-      configured(
-        { review: { agents: ["alpha"] }, fix: { agents: ["alpha"] }, plan: { agents: ["alpha"] } },
-        { alpha: cli("example-cli") },
-      ),
-    );
-    assert.ok(
-      plan.warnings.some((warning: ConfigIssue) =>
-        /roles\.plan .*no effect yet/u.test(`${warning.path} ${warning.message}`),
-      ),
-    );
   });
 
   it("loads a configuration that sets plan and build", () => {

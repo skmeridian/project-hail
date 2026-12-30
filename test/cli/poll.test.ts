@@ -72,7 +72,7 @@ describe("issuePollTasksOf", () => {
     ...{ kind: "github", auth: { type: "token", token: "${secret:bot}" }, bot_id: "4000" },
     ...{ webhook: { enabled: true, secret: "${secret:hook}" }, polling },
   });
-  const tasks = (intake: boolean | undefined, polling: object) => {
+  const tasks = (polling: object) => {
     const config = parseConfig(
       minimal({
         secrets: { bot: "env:HAIL_BOT_CREDENTIAL", hook: "env:HAIL_HOOK" },
@@ -87,17 +87,11 @@ describe("issuePollTasksOf", () => {
     const host = new FakeCodeHost({ issueSource: new MemoryIssueSource() });
     const forges = { defaultForgeId: "main", get: () => host, ids: () => ["main"] };
     const base = { forges, db: null as unknown as Db, log: new MemoryLogger() };
-    return issuePollTasksOf(config, base, intake).map(({ task, everyMs }) => [
-      task.id,
-      everyMs / 60_000,
-    ]);
+    return issuePollTasksOf(config, base).map(({ task, everyMs }) => [task.id, everyMs / 60_000]);
   };
 
-  it("is one task per code host, at its polling pace, and none while the intake is off", () => {
-    assert.deepEqual(tasks(undefined, { enabled: false }), []);
-    assert.deepEqual(tasks(true, { enabled: false }), [["build.issue-poll:main", 15]]);
-    assert.deepEqual(tasks(true, { enabled: true, interval: "2m" }), [
-      ["build.issue-poll:main", 2],
-    ]);
+  it("is one task per code host, at its polling pace", () => {
+    assert.deepEqual(tasks({ enabled: false }), [["build.issue-poll:main", 15]]);
+    assert.deepEqual(tasks({ enabled: true, interval: "2m" }), [["build.issue-poll:main", 2]]);
   });
 });

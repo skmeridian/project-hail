@@ -1,15 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import {
-  BUILD_LOOK_INTAKE,
-  issueLookEvent,
-  MissingIssueRepositoryId,
-} from "../../src/forge/issueLook.js";
+import { issueLookEvent, MissingIssueRepositoryId } from "../../src/forge/issueLook.js";
 import { normaliseGitHubEvent } from "../../src/forge/github/events.js";
 import { signGitHubBody } from "../../src/forge/github/signature.js";
 import { createGitHubWebhookSource } from "../../src/forge/github/webhook.js";
-import { labelledIssueEvent } from "../../src/pipeline/poll/issues.js";
 import { known, unread } from "../../src/forge/types.js";
 import { MemoryIssueSource } from "../fakes/memoryIssueSource.js";
 
@@ -21,29 +16,7 @@ function body(action: string, issue: Record<string, unknown> = { number: 7 }): u
 }
 
 describe("issue intake", () => {
-  it("is off, so a webhook and a poll do not become a job", () => {
-    assert.equal(BUILD_LOOK_INTAKE, false);
-    const input = {
-      deliveryId: "delivery-1",
-      event: "issues",
-      action: "labeled",
-      repo,
-      defaultForgeId: "github",
-      issue: 7,
-      label: "hail",
-    };
-    assert.equal(issueLookEvent({ ...input, intake: false }), null);
-    assert.equal(labelledIssueEvent(input), null);
-    assert.equal(
-      normaliseGitHubEvent({
-        event: "issues",
-        deliveryId: "delivery-1",
-        body: body("labeled"),
-        forgeId: "github",
-        defaultForgeId: "github",
-      }),
-      null,
-    );
+  it("turns a signed delivery into a look at the issue", () => {
     const raw = new TextEncoder().encode(JSON.stringify(body("labeled")));
     const source = createGitHubWebhookSource({
       forgeId: "github",
@@ -56,14 +29,13 @@ describe("issue intake", () => {
       "x-hub-signature-256": signGitHubBody(raw, "invented-webhook-secret"),
     };
     assert.equal(source.verify(raw, headers), true);
-    assert.equal(source.parse(raw, headers), null);
+    assert.equal(source.parse(raw, headers)?.kind, "run.build-look");
   });
 
   it("does not queue an issue when the immutable repository id is unknown", () => {
     assert.throws(
       () =>
         issueLookEvent({
-          intake: true,
           deliveryId: "delivery-1",
           event: "poll",
           action: "labeled",
@@ -92,7 +64,6 @@ describe("issue intake", () => {
         body: body(action),
         forgeId: "github",
         defaultForgeId: "github",
-        buildLook: true,
       });
       assert.ok(event !== null, action);
       assert.equal(event.kind, "run.build-look");
@@ -111,20 +82,8 @@ describe("issue intake", () => {
       body: body("labeled"),
       forgeId: "github",
       defaultForgeId: "github",
-      buildLook: true,
     });
     assert.equal(labeled?.payload.label, "hail");
-    const polled = labelledIssueEvent({
-      deliveryId: "poll-1",
-      event: "poll",
-      action: "labeled",
-      repo,
-      defaultForgeId: "github",
-      issue: 7,
-      label: "hail",
-      intake: true,
-    });
-    assert.equal(polled?.dedupeKey, labeled?.dedupeKey);
     assert.equal(
       normaliseGitHubEvent({
         event: "issues",
@@ -132,7 +91,6 @@ describe("issue intake", () => {
         body: body("opened"),
         forgeId: "github",
         defaultForgeId: "github",
-        buildLook: true,
       }),
       null,
     );
@@ -143,7 +101,6 @@ describe("issue intake", () => {
         body: body("labeled", { number: 7, pull_request: { url: "https://forge.example/pull/7" } }),
         forgeId: "github",
         defaultForgeId: "github",
-        buildLook: true,
       }),
       null,
     );
@@ -167,7 +124,6 @@ describe("issue intake", () => {
         body: comment(action),
         forgeId: "github",
         defaultForgeId: "github",
-        buildLook: true,
       });
       assert.equal(event?.kind, "run.build-look");
       assert.equal(event?.payload.issue, 7);
@@ -181,7 +137,6 @@ describe("issue intake", () => {
         forgeId: "github",
         defaultForgeId: "github",
         selfAccountIds: new Set(["11"]),
-        buildLook: true,
       }),
       null,
     );
@@ -192,19 +147,8 @@ describe("issue intake", () => {
         body: comment("created", true),
         forgeId: "github",
         defaultForgeId: "github",
-        buildLook: true,
       })?.kind,
       "comment",
-    );
-    assert.equal(
-      normaliseGitHubEvent({
-        event: "issue_comment",
-        deliveryId: "off",
-        body: comment("created"),
-        forgeId: "github",
-        defaultForgeId: "github",
-      }),
-      null,
     );
   });
 
