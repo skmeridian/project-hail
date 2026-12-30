@@ -109,6 +109,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `259_event_arrival.sql`          | `event_arrival`: whether the events of each code host arrive; kept as long as deliveries                                                                                                          | `src/core/eventArrivalStore.ts`                         |
 | `260_site_change.sql`            | `site_change`: signed website messages waiting for a later decision, bounded raw data and a partial waiting index                                                                                 | `src/core/siteChanges.ts`                               |
 | `261_thread_order.sql`           | `thread`: the place in the merge line that a person gave a pull request, and who gave it                                                                                                          | `src/core/siteChanges.ts`, `stores/mergeLine.ts`        |
+| `262_build_item_place.sql`       | Stores the current place of each startable issue in its repository line; null outside the line.                                                                                                   | `src/core/buildItemsPg.ts`                              |
 
 ## Status
 

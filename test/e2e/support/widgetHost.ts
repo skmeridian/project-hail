@@ -114,6 +114,10 @@ export class WidgetHost implements FakeGitHubWorld {
     switch (path) {
       case `/repos/${SLUG}`:
         return { id: 11, full_name: SLUG, default_branch: "main" };
+      case "/user/101":
+        return ALICE;
+      case `/repos/${SLUG}/collaborators/alice/permission`:
+        return { permission: "admin", role_name: "admin", user: ALICE };
       case `/repos/${SLUG}/git/ref/heads/main`:
         return { ref: "refs/heads/main", object: { sha: this.git("rev-parse", "main") } };
       case `/repos/${SLUG}/git/ref/heads/${BRANCH}`:

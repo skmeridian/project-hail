@@ -15,7 +15,6 @@ export interface ChangeEntry {
   readonly remove?: true;
   readonly until: string | null;
 }
-/** What a person asked for on the website, as its private key signed it. */
 /** Where a person put an issue or pull request in the line, or saw it. Null: nobody ordered it. */
 export type SiteOrder =
   | { readonly kind: "next" | "not-now"; readonly position: null }
@@ -29,6 +28,7 @@ export interface OrderEntry {
   readonly seen: SiteOrder | null;
   readonly to: SiteOrder | null;
 }
+/** What a person asked for on the website, as its private key signed it. */
 export type ChangeMessage = MessageBase &
   (
     | { readonly set: readonly ChangeEntry[]; readonly order?: never }
@@ -106,13 +106,23 @@ const origin = (value: string): boolean => {
     return false;
   }
 };
-const validJson = (value: unknown, depth: number): boolean => {
+export const validChangeJson = (value: unknown, depth = 1): boolean => {
   if (depth > 6) return false;
   if (value === null || typeof value === "string" || typeof value === "boolean") return true;
   if (typeof value === "number") return Number.isFinite(value);
-  if (Array.isArray(value)) return value.every((item) => validJson(item, depth + 1));
-  return record(value) && Object.keys(value).every((key) => validJson(value[key], depth + 1));
+  if (Array.isArray(value)) return value.every((item) => validChangeJson(item, depth + 1));
+  return record(value) && Object.keys(value).every((key) => validChangeJson(value[key], depth + 1));
 };
+/** The same depth and byte bound used for a signed website setting value. */
+export function validChangeValue(value: unknown): boolean {
+  if (!validChangeJson(value)) return false;
+  try {
+    const encoded = JSON.stringify(value);
+    return typeof encoded === "string" && Buffer.byteLength(encoded, "utf8") <= MAX_VALUE_BYTES;
+  } catch {
+    return false;
+  }
+}
 
 function parseShape(raw: string): ChangeMessage | null {
   if (Buffer.byteLength(raw, "utf8") > MAX_BYTES) return null;
@@ -163,8 +173,7 @@ function parseShape(raw: string): ChangeMessage | null {
         if (
           Object.keys(entry).sort().join(",") !== "path,repo,until,value" ||
           !Object.hasOwn(entry, "value") ||
-          !validJson(entry["value"], 1) ||
-          Buffer.byteLength(JSON.stringify(entry["value"]), "utf8") > MAX_VALUE_BYTES
+          !validChangeValue(entry["value"])
         )
           return null;
       }

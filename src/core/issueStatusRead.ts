@@ -38,6 +38,9 @@ export const MAX_ISSUE_READ = 1_000;
 const READ_ISSUES = `
 SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
     'forge', b.forge, 'repoId', b.repo_id, 'repo', b.repo, 'issue', b.issue, 'state', b.state, 'reason', b.reason,
+    'place', CASE WHEN b.order_kind IS DISTINCT FROM 'not-now' AND (b.state IN ('waiting', 'ready')
+        OR (b.state = 'question' AND b.accepted_comment_id IS NOT NULL)) THEN b.place END,
+    'order', CASE WHEN b.order_kind IS NOT NULL THEN jsonb_build_object('kind', b.order_kind, 'position', b.order_position) END,
     'hasBuildResult', b.result IS NOT NULL,
     'optedAt', b.opted_at, 'updatedAt', b.updated_at, 'nextTryAt', b.next_try_at,
     'questionAt', b.question_at, 'planNumber', b.plan_number, 'pullNumber', b.pull_number,

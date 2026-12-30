@@ -1,6 +1,6 @@
 # Cloudflare status site
 
-This Worker accepts signed status reports and serves each signed-in GitHub account only the view assigned to that account. It keeps one report in a Durable Object and removes it 24 hours after arrival. Sign-in tokens are kept only in memory while a callback runs; one-use state markers are kept in the Durable Object until their ten minute expiry. The source report contains only the fields defined by `src/core/statusSnapshot.ts`.
+This Worker accepts signed status reports and serves each signed-in GitHub account only the view assigned to that account. It keeps one report in a Durable Object and removes it 24 hours after arrival. With `HAIL_WEBSITE_CHANGES` it also keeps each change that a person made, with what they saw before and what became of it, for 30 days. A change is handed to Hail for at most one hour. Sign-in tokens are kept only in memory while a callback runs; one-use state markers are kept in the Durable Object until their ten minute expiry. The source report contains only the fields defined by `src/core/statusSnapshot.ts`.
 
 Set these Worker secrets or variables by name:
 
@@ -15,6 +15,7 @@ Set these Worker secrets or variables by name:
 | `HAIL_WEBSITE_ALERT_FROM`           | One sender address on the onboarded sending domain.                               |
 | `HAIL_WEBSITE_ALERT_TO`             | One verified receiving address.                                                   |
 | `HAIL_WEBSITE_APPS`                 | `on` lets readers connect a chat app. Anything else: no app.                      |
+| `HAIL_WEBSITE_CHANGES`              | `on` hands waiting changes to Hail with each report. Anything else: none.         |
 | `HAIL_ALERT_MAIL`                   | Optional Cloudflare `send_email` binding for alerts.                              |
 
 With `HAIL_WEBSITE_APPS` set to `on`, readers can [connect Claude, Gemini or ChatGPT](../../docs/ask-hail.md). Those apps register themselves; answers go only to the return addresses of these three. The site stores nothing of them but the ids of used codes, for at most 90 days. To end all connections at once, change `HAIL_WEBSITE_SESSION_SECRET`; that signs everybody out as well.

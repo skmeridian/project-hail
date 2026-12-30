@@ -39,7 +39,7 @@ const SELECT = `SELECT forge, repo_id, repo, issue, state, reason, opted_by, opt
             order_kind, order_position, ordered_by, ordered_at, held, failure, failure_run,
             completion, pull_state, result, result_at, result_facts, place_wait_at, round, pull_history,
             question_comment_id, question_at, notices, next_try_at, issue_state, issue_read_at, revision,
-            created_at, updated_at
+            created_at, updated_at, place
      FROM build_item`;
 
 interface Row {
@@ -103,6 +103,7 @@ interface Row {
   readonly revision: number;
   readonly created_at: Date | string;
   readonly updated_at: Date | string;
+  readonly place: number | null;
 }
 
 function asDate(value: Date | string): Date {
@@ -245,6 +246,7 @@ function parseJson(value: string): unknown {
 function asRow(row: Row): BuildItem {
   const saved = resultOf(row.result, row.result_at);
   return {
+    place: row.place,
     forge: row.forge,
     repoId: row.repo_id,
     repo: row.repo,
@@ -618,6 +620,23 @@ export function createPgBuildItemStore(db: Queryable): BuildItemStore {
         [repo.forge, repo.repoId],
       );
       return result.rows.map(asRow);
+    },
+    async savePlaces(repo: BuildRepo, places: ReadonlyMap<number, number>): Promise<void> {
+      assertBuildRepo(repo.forge, repo.repoId, repo.repo);
+      for (const [issue, place] of places) {
+        if (!Number.isSafeInteger(issue) || issue < 1 || !Number.isSafeInteger(place) || place < 1)
+          throw new TypeError("build item: invalid place");
+      }
+      await db.query(
+        `UPDATE build_item b SET place = (
+           SELECT p.place FROM unnest($3::integer[], $4::integer[]) AS p(issue, place)
+            WHERE p.issue = b.issue
+         ) WHERE b.forge = $1 AND b.repo_id = $2 AND b.place IS DISTINCT FROM (
+           SELECT p.place FROM unnest($3::integer[], $4::integer[]) AS p(issue, place)
+            WHERE p.issue = b.issue
+         )`,
+        [repo.forge, repo.repoId, [...places.keys()], [...places.values()]],
+      );
     },
 
     async begun(forge: string): Promise<readonly BuildItem[]> {

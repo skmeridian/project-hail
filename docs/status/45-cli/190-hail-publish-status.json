@@ -3,7 +3,14 @@
   "level": "unit",
   "wired": "yes",
   "date": "2026-12-29",
-  "evidence": ["src/cli/commands/publishStatus.ts", "test/cli/publishStatus.test.ts"],
-  "limits": "One command invocation reads status views with HAIL_READ_DATABASE_URL and sends one signed request. The receiver is not implemented, the systemd units have never been installed on a host, and no real website request has been tried.",
+  "evidence": [
+    "src/cli/commands/publishStatus.ts",
+    "test/cli/publishStatus.test.ts",
+    "src/cli/compose/siteFacts.ts",
+    "test/cli/compose/siteFacts.test.ts",
+    "deploy/postgres/reader.sql",
+    "src/web/changeAnswer.ts"
+  ],
+  "limits": "One command invocation reads status views with HAIL_READ_DATABASE_URL and sends one signed request. When website.changes.enabled is on, it also sends the settings that can be changed there and the results of changes, and takes up to 20 signed changes. The systemd units have never been installed on a host, and no real website request has been tried.",
   "covers": ["command:publish-status"]
 }

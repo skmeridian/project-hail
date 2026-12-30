@@ -7,6 +7,7 @@
     "src/cli/compose/gateRules.ts",
     "src/cli/compose/ruleCommits.ts",
     "src/pipeline/handlers/approvalNotice.ts",
+    "src/policy/rules/fileRules.ts",
     "test/cli/compose/gateRules.test.ts",
     "test/cli/compose/gateStep.test.ts",
     "test/cli/compose/ruleCommits.test.ts",
@@ -14,5 +15,5 @@
     "test/pipeline/handlers/approvalRoles.test.ts",
     "test/policy/rules/predicates.test.ts"
   ],
-  "limits": "Tested with invented pull requests and approvals only. `commit-signoff` is checked on GitHub only, against stubs; elsewhere it refuses every merge by its name as `required` and says nothing as `advisory`. Nothing grants or stores a waiver. The wait for approvals is fixed at 14 days."
+  "limits": "Tested with invented pull requests and approvals only. `commit-signoff` is checked on GitHub only, against stubs; elsewhere it refuses every merge by its name as `required` and says nothing as `advisory`. Nothing grants or stores a waiver. The wait for approvals is fixed at 14 days. Visual approvals are tied to the current head; keeping one over a commit that touches no matching file is a later wish."
 }

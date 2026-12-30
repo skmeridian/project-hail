@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { decideStop, evaluateGate } from "../../../src/pipeline/gate/evaluate.js";
 import { APPROVAL_WAITS } from "../../../src/pipeline/merge/eligibility.js";
 import { rateLimited, readable, unreadable } from "../../../src/pipeline/types.js";
+import type { CheckRun } from "../../../src/forge/types.js";
 import type { GatePredicate, PrSnapshot } from "../../../src/pipeline/types.js";
 import { applyNoticeTemplates, composeGate, validatePolicy } from "../../../src/policy/index.js";
 import {
@@ -49,6 +50,7 @@ const waiver = (over: Partial<RuleWaiver> = {}): RuleWaiver => ({
   ...over,
 });
 
+const NEEDS_PATHS = ["forbidden-paths", "visual-approval"];
 const TESTS: RulesConfig = { "tests-changed-with-source": "required" };
 
 describe("toRulePredicates", () => {
@@ -134,6 +136,77 @@ describe("toRulePredicates", () => {
     assert.equal(refused.blocker.reason, "rule-forbidden-paths");
   });
 
+  describe("a change that a person has to look at", () => {
+    const LOOK: RulesConfig = {
+      "visual-approval": { mode: "required", paths: ["images/**"], check: "Render preview" },
+    };
+    const picture = facts({ files: readable(files("images/a.png")) });
+    const ran = (status: CheckRun["status"], conclusion?: CheckRun["conclusion"], head = HEAD) =>
+      snapshot({
+        checks: readable([
+          {
+            ...{ name: "Render preview", status, headSha: head },
+            ...(conclusion === undefined ? {} : { conclusion }),
+          },
+        ]),
+      });
+
+    it("asks nobody before the check has made something at this commit", () => {
+      const cases = [
+        [snapshot({ checks: readable([]) }), "wait", "visual-check-pending"],
+        [ran("queued"), "wait", "visual-check-pending"],
+        [ran("in_progress"), "wait", "visual-check-pending"],
+        [ran("completed", "success", OTHER), "wait", "visual-check-pending"],
+        [ran("completed", "failure"), "park", "visual-check-failed"],
+        [ran("completed", "cancelled"), "park", "visual-check-failed"],
+        [ran("completed"), "park", "visual-check-failed"],
+        [ran("completed", "skipped"), "park", "visual-check-empty"],
+        [ran("completed", "neutral"), "park", "visual-check-empty"],
+        [snapshot({ checks: unreadable() }), "wait", "rule-visual-approval-unreadable"],
+      ] as const;
+      for (const [snap, kind, reason] of cases) {
+        const [rule] = toRulePredicates(LOOK, picture).required;
+        const blocker = rule?.check(snap, context());
+        assert.ok(typeof blocker === "object" && "stop" in blocker, reason);
+        assert.deepEqual([blocker.stop, blocker.reason], [kind, reason]);
+        assert.equal(blocker.asks, undefined, "nobody is asked");
+      }
+      const [rule] = toRulePredicates(LOOK, picture).required;
+      const asked = rule?.check(ran("completed", "success"), context());
+      assert.ok(typeof asked === "object" && "stop" in asked);
+      assert.deepEqual([asked.stop, asked.reason], ["park", "rule-visual-approval"]);
+      assert.deepEqual(asked.asks, [{ id: "rule-visual-approval", paths: ["images/a.png"] }]);
+      assert.match(asked.message, /0 of 1 required .* in the check `Render preview`/u);
+    });
+
+    it("needs neither the check nor the approvals when no such file changed", () => {
+      const unread = { checks: unreadable(), approval: unreadable() } as const;
+      const [rule] = toRulePredicates(LOOK, facts()).required;
+      assert.equal(rule?.check(snapshot(unread), context()), "pass");
+      const [held] = toRulePredicates(LOOK, picture).required;
+      assert.notEqual(held?.check(snapshot(unread), context()), "pass");
+      const plain: RulesConfig = { "visual-approval": { mode: "required", paths: ["images/**"] } };
+      const [open] = toRulePredicates(plain, picture).required;
+      const asked = open?.check(snapshot({ checks: unreadable() }), context());
+      assert.ok(typeof asked === "object" && "stop" in asked);
+      assert.equal(asked.reason, "rule-visual-approval", "without a check, checks decide nothing");
+    });
+
+    it("is lifted by a waiver for this commit", () => {
+      const waivers = readable([waiver({ rule: "visual-approval" })]);
+      assert.equal(decide(LOOK, { ...picture, waivers }).kind, "merge");
+    });
+
+    it("says nothing as an advisory rule while the check still runs", () => {
+      const advisory: RulesConfig = {
+        "visual-approval": { mode: "advisory", paths: ["images/**"], check: "Render preview" },
+      };
+      const [rule] = toRulePredicates(advisory, picture).advisory;
+      assert.equal(rule?.advise(ran("in_progress")), null);
+      assert.equal(rule?.advise(ran("completed", "success"))?.findings.length, 1);
+    });
+  });
+
   it("the gate knows every rule that waits for an approval", () => {
     const waiting = RULES.filter((rule) => rule.waitsForApproval === true).map(({ id }) => id);
     assert.deepEqual(
@@ -175,7 +248,7 @@ describe("advisory rules", () => {
     const unread = snapshot({ labels: unreadable(), approval: unreadable() });
     const all = Object.fromEntries(
       RULES.map((rule) => [rule.id, "advisory"]).filter(
-        ([id]) => !["required-labels", "branch-naming", "forbidden-paths"].includes(id ?? ""),
+        ([id]) => ![...NEEDS_PATHS, "required-labels", "branch-naming"].includes(id ?? ""),
       ),
     ) as RulesConfig;
     assert.equal(decide(all, facts(), unread).kind, "merge");

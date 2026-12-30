@@ -5,6 +5,7 @@ import {
   lockfileOnlyChange,
   noNewSkipMarkers,
   testsChangedWithSource,
+  visualApproval,
 } from "./fileRules.js";
 import { RULE_IDS } from "./params.js";
 import type { RuleId } from "./params.js";
@@ -35,6 +36,7 @@ export const RULE_CATALOGUE: { readonly [Id in RuleId]: RuleDefinition<Id> } = O
   "changelog-fragment-required": changelogFragmentRequired,
   "forbidden-paths": forbiddenPaths,
   "dependency-added-needs-approval": dependencyAddedNeedsApproval,
+  "visual-approval": visualApproval,
   "lockfile-only-change": lockfileOnlyChange,
   "no-new-skip-markers": noNewSkipMarkers,
   "commit-signoff": commitSignoff,
@@ -66,16 +68,26 @@ export function evaluateRule<Id extends RuleId>(
   id: Id,
   rawParams: unknown,
   facts: RuleFactValues,
+  /** What the rule's `unneeded` named. The rule cannot read these. */
+  spare: readonly RuleNeed[] = [],
 ): RuleOutcome {
   const rule = RULE_CATALOGUE[id];
-  const missing = rule.needs.filter((need) => facts[need] === undefined);
+  const missing = rule.needs.filter((need) => facts[need] === undefined && !spare.includes(need));
   if (missing.length > 0) return { kind: "unreadable", missing };
   const context = { bots: facts.bots } as Record<string, unknown>;
-  for (const need of ["pr", "labels", "approval", "approverRoles", "files", "commits"] as const) {
+  for (const need of [
+    "pr",
+    "labels",
+    "approval",
+    "approverRoles",
+    "files",
+    "commits",
+    "checks",
+  ] as const) {
     Object.defineProperty(context, need, {
       enumerable: true,
       get: (): unknown => {
-        if (!rule.needs.includes(need)) {
+        if (!rule.needs.includes(need) || spare.includes(need)) {
           throw new TypeError(`rule "${id}" read "${need}" without declaring it`);
         }
         return facts[need];

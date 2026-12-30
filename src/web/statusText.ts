@@ -1,4 +1,5 @@
 /** The status as plain text, for people who ask an AI. Pure. It names no command: an AI may hold tools that can act. */
+import { givenPlaceSentence } from "../core/issueStatus.js";
 import type { SnapshotEntry, StatusSnapshot } from "../core/statusSnapshot.js";
 import { healthSentence } from "./healthPage.js";
 import { ENDED, UNKNOWN, builtFor, costOf, dollars } from "./itemPage.js";
@@ -46,6 +47,8 @@ function short(entry: SnapshotEntry, now: Date): string[] {
     entry.since === null ? null : `Since ${when(entry.since, now)}.`,
     running.length === 0 ? null : `Runs now: ${running.map(({ job }) => WORK[job]).join(", ")}.`,
     entry.next === null ? null : `Hail looks again ${when(entry.next, now)}.`,
+    entry.place === null ? null : `Place in line: ${String(entry.place)}.`,
+    givenPlaceSentence(entry.order),
     entry.command === null ? null : "The page of this item says what to do.",
   ];
   return [

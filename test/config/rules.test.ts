@@ -53,6 +53,7 @@ describe("rules", () => {
       "required-labels": { labels: ["ready"] },
       "branch-naming": { patterns: ["feature/*"] },
       "forbidden-paths": { paths: ["infra/**"] },
+      "visual-approval": { paths: ["images/**"] },
     };
     const all = Object.fromEntries(
       RULE_IDS.map((id) => [id, { mode: "required", ...needsParams[id] }]),
@@ -118,7 +119,7 @@ describe("rules", () => {
   });
 
   it("refuses to switch on a rule without its required parameters", () => {
-    for (const id of ["required-labels", "branch-naming", "forbidden-paths"]) {
+    for (const id of ["required-labels", "branch-naming", "forbidden-paths", "visual-approval"]) {
       assertIssue(withRules({ [id]: "required" }), `defaults.rules.${id}`, /required parameters/u);
       const paths = issuesOf(withRules({ [id]: { mode: "advisory" } })).map((issue) => issue.path);
       assert.ok(

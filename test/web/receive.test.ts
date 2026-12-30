@@ -22,6 +22,7 @@ const envelope: Envelope = {
   readAt: NOW,
   everySeconds: 60,
   views: [{ readers: ["123"], snapshot }],
+  changes: null,
 };
 const raw = new TextEncoder().encode(JSON.stringify(envelope));
 const headers = signBody(KEY, NOW, raw);

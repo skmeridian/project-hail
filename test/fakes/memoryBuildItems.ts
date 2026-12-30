@@ -81,6 +81,7 @@ export class MemoryBuildItemStore implements BuildItemStore {
           repoId: row.repoId,
           repo: row.repo,
           issue: row.issue,
+          place: null,
           ...write,
           revision: 0,
           createdAt: at,
@@ -197,6 +198,21 @@ export class MemoryBuildItemStore implements BuildItemStore {
         .filter((row) => row.forge === repo.forge && row.repoId === repo.repoId)
         .sort((left, right) => left.issue - right.issue)
         .map(clone);
+    });
+  }
+
+  savePlaces(repo: BuildRepo, places: ReadonlyMap<number, number>): Promise<void> {
+    return asPromise(() => {
+      assertBuildRepo(repo.forge, repo.repoId, repo.repo);
+      for (const [issue, place] of places) {
+        if (!Number.isSafeInteger(issue) || issue < 1 || !Number.isSafeInteger(place) || place < 1)
+          throw new TypeError("build item: invalid place");
+      }
+      for (const [key, row] of this.rows) {
+        if (row.forge !== repo.forge || row.repoId !== repo.repoId) continue;
+        const place = places.get(row.issue) ?? null;
+        if (row.place !== place) this.rows.set(key, clone({ ...row, place }));
+      }
     });
   }
 

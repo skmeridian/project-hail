@@ -203,6 +203,8 @@ describe("status snapshot", () => {
       "doingSince",
       "kind",
       "number",
+      "order",
+      "place",
       "parent",
       "part",
       "parts",

@@ -22,6 +22,18 @@ export const ISSUE_STATUS_STATES = [
 export type IssueStatusState = (typeof ISSUE_STATUS_STATES)[number];
 
 /** What the database holds about one issue, read in one snapshot. Codes, numbers and times only. */
+/** The place that a person gave an issue or a pull request. */
+export interface GivenPlace {
+  readonly kind: "next" | "position" | "not-now";
+  readonly position: number | null;
+}
+export function givenPlaceSentence(given: GivenPlace | null | undefined): string | null {
+  if (given == null) return null;
+  if (given.kind === "next") return "A person put it next.";
+  if (given.kind === "not-now") return "A person said not now.";
+  return `A person put it at position ${String(given.position)}.`;
+}
+
 export interface IssueFacts {
   /** The code host by its name in the configuration. */
   readonly forge: string;
@@ -29,6 +41,10 @@ export interface IssueFacts {
   readonly repoId: string;
   readonly repo: string;
   readonly issue: number;
+  /** In the line when Hail last chose what comes next. Null or absent: not known, or not in the line. */
+  readonly place?: number | null;
+  /** Of a person, when one gave it. */
+  readonly order?: GivenPlace | null;
   readonly state: BuildItemState;
   /** Whether the build result is saved. The result text stays in the build row. */
   readonly hasBuildResult: boolean;

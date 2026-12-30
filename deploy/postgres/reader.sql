@@ -32,6 +32,58 @@ BEGIN
 END
 $$;
 
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'hail_publisher') THEN
+    CREATE ROLE hail_publisher NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+END
+$$;
+GRANT hail_reader TO hail_publisher;
+
+-- The one way in for changes from the website: `hail publish-status` may hand
+-- one over and do nothing else with it. Readers cannot.
+CREATE SCHEMA IF NOT EXISTS hail_site;
+CREATE OR REPLACE FUNCTION hail_site.keep(change_id uuid, change_raw text, change_signature text)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('hail.site_change.queue', 0));
+  IF EXISTS (SELECT 1 FROM site_change WHERE id = change_id) THEN
+    RETURN false;
+  END IF;
+  IF (SELECT count(*) FROM site_change WHERE state = 'waiting') >= 200 THEN
+    RETURN false;
+  END IF;
+  INSERT INTO site_change (id, raw, signature) VALUES (change_id, change_raw, change_signature)
+    ON CONFLICT (id) DO NOTHING;
+  RETURN FOUND;
+END
+$$;
+-- It runs with the rights of its owner, so it looks only where Hail's tables are.
+DO $$
+BEGIN
+  EXECUTE format('ALTER FUNCTION hail_site.keep(uuid, text, text) SET search_path = %I, pg_temp', current_schema());
+END
+$$;
+REVOKE ALL ON SCHEMA hail_site FROM PUBLIC;
+REVOKE ALL ON SCHEMA hail_site FROM hail_reader;
+REVOKE ALL ON FUNCTION hail_site.keep(uuid, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION hail_site.keep(uuid, text, text) FROM hail_reader;
+GRANT USAGE ON SCHEMA hail_site TO hail_publisher;
+GRANT EXECUTE ON FUNCTION hail_site.keep(uuid, text, text) TO hail_publisher;
+
+-- Publisher-only configuration and outcome facts. Raw signed requests stay hidden.
+CREATE OR REPLACE VIEW hail_site.runtime_config AS
+  SELECT key, value FROM runtime_config WHERE key = 'site.settings';
+CREATE OR REPLACE VIEW hail_site.site_change AS
+  SELECT id, state, reason, received_at, settled_at FROM site_change;
+REVOKE ALL ON ALL TABLES IN SCHEMA hail_site FROM PUBLIC;
+REVOKE ALL ON ALL TABLES IN SCHEMA hail_site FROM hail_reader;
+GRANT SELECT ON hail_site.runtime_config, hail_site.site_change TO hail_publisher;
+
 CREATE SCHEMA IF NOT EXISTS hail_read;
 
 -- The reason codes of Hail. Written by `pnpm reader:write` from
@@ -713,6 +765,13 @@ rule-tests-changed-with-source-rate-limited,
 rule-tests-changed-with-source-stale,
 rule-tests-changed-with-source-transient,
 rule-tests-changed-with-source-unreadable,
+rule-visual-approval,
+rule-visual-approval-failed,
+rule-visual-approval-pending,
+rule-visual-approval-rate-limited,
+rule-visual-approval-stale,
+rule-visual-approval-transient,
+rule-visual-approval-unreadable,
 runners-paused,
 runners-paused-too-long,
 scan-again,
@@ -795,6 +854,9 @@ update-no-progress,
 update-refused,
 update-shadowed,
 usage-exhausted,
+visual-check-empty,
+visual-check-failed,
+visual-check-pending,
 vuln-check-unavailable,
 vulns-blocked,
 vulns-over-policy,
@@ -859,7 +921,8 @@ $$ SELECT COALESCE(jsonb_object_agg(key, jsonb_build_object('state',
      FROM jsonb_each(CASE jsonb_typeof(prs) WHEN 'object' THEN prs ELSE '{}' END) $$;
 
 CREATE OR REPLACE VIEW hail_read.thread AS
-  SELECT thread_key, repo, pr, forge, hail_read.sha(head_sha) AS head_sha, closed_at, updated_at FROM thread;
+  SELECT thread_key, repo, pr, forge, hail_read.sha(head_sha) AS head_sha, closed_at, updated_at,
+         order_kind, order_position FROM thread;
 
 CREATE OR REPLACE VIEW hail_read.opt_in AS
   SELECT thread_key, shadow, opted_in_at, created_at, at_stated FROM opt_in;
@@ -916,7 +979,9 @@ CREATE OR REPLACE VIEW hail_read.build_item AS
               'round', CASE WHEN jsonb_typeof(p->'round') = 'number' THEN p->'round' END,
               'issue', CASE WHEN jsonb_typeof(p->'issue') = 'number' THEN p->'issue' END,
               'done', p->'done' = 'true')), '[]') FROM jsonb_array_elements(parts) p) AS parts,
-         CASE WHEN result IS NOT NULL THEN 'true'::jsonb END AS result
+         CASE WHEN result IS NOT NULL THEN 'true'::jsonb END AS result,
+         place, order_kind, order_position,
+         CASE WHEN accepted_comment_id IS NOT NULL THEN 'known' END AS accepted_comment_id
     FROM build_item;
 
 -- The worker processes, without the names of their machines and their ids.

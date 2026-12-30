@@ -92,4 +92,26 @@ describe("the name of a pull request or an issue", () => {
     assert.equal(threadKeyOf("octo-org/widgets@other#12", undefined), undefined);
     assert.equal(threadKeyOf("octo-org/widgets#3000000000", undefined), undefined);
   });
+
+  it("tells the place in the line and what a person gave", () => {
+    const given = (over: Parameters<typeof entry>[0]) => {
+      const one = entry(over);
+      const { place, order } = issueJsonOf(one);
+      return [place, order, issueTextOf(one, NOW).split("\n")[2]];
+    };
+    const next = { kind: "next", position: null } as const;
+    assert.deepEqual(given({ place: 3, order: next }), [
+      ...[3, next],
+      "Place in line: 3. A person put it next.",
+    ]);
+    const second = { kind: "position", position: 2 } as const;
+    assert.equal(given({ order: second })[2], "A person put it at position 2.");
+    const later = { kind: "not-now", position: null } as const;
+    assert.equal(given({ order: later })[2], "A person said not now.");
+    assert.deepEqual(given({}).slice(0, 2), [null, null]);
+    assert.match(
+      issuesListText([entry({ place: 3 })], 1, new Map(), NOW, 5),
+      /\. Place in line: 3\./u,
+    );
+  });
 });

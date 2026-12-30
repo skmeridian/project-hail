@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
-import type { SQLInputValue } from "node:sqlite";
 import { describe, it } from "node:test";
 
-import { HailSiteStore } from "../../deploy/cloudflare/worker.js";
-import type { CloudflareEnv } from "../../deploy/cloudflare/runtime.js";
+import { storeWith } from "./support/sqliteSiteStore.js";
 import type { SnapshotEntry } from "../../src/core/statusSnapshot.js";
 import { createSite } from "../../src/web/site.js";
 import type { SitePorts, SiteResponse, SiteSettings } from "../../src/web/site.js";
@@ -21,6 +18,8 @@ const SETTINGS: SiteSettings = {
 };
 const entry: SnapshotEntry = {
   ...{ repository: "octo-org/widgets", number: 7, kind: "issue", state: "needs-you" },
+  place: null,
+  order: null,
   ...{ who: "maintainer", cause: "An invented reason.", code: null, assumed: false },
   ...{ since: NOW, next: null, doingSince: null, reviews: [], command: "bot:approve" },
   ...{ shadow: null, waitsFor: null, pullRequest: null, parent: null, part: null, parts: [] },
@@ -252,30 +251,6 @@ describe("chat apps at the status site", () => {
 });
 
 describe("chat apps at Cloudflare", () => {
-  /** The storage of a Durable Object, with a real SQLite behind it. */
-  function storeWith(env: Partial<CloudflareEnv>) {
-    const db = new DatabaseSync(":memory:");
-    const values = new Map<string, unknown>();
-    const storage = {
-      get: <T>(key: string) => Promise.resolve(values.get(key) as T | undefined),
-      put: (key: string, value: unknown) => Promise.resolve(void values.set(key, value)),
-      delete: (key: string) => Promise.resolve(values.delete(key)),
-      transaction: <T>(work: () => Promise<T>) => work(),
-      setAlarm: () => Promise.resolve(),
-      sql: {
-        exec: (query: string, ...bindings: unknown[]) => {
-          const rows = db.prepare(query).all(...(bindings as SQLInputValue[]));
-          return { toArray: () => rows };
-        },
-      },
-    };
-    return new HailSiteStore({ storage }, {
-      ...{ HAIL_WEBSITE_ORIGIN: ORIGIN, HAIL_WEBSITE_GITHUB_CLIENT_ID: "invented-client" },
-      ...{ HAIL_WEBSITE_GITHUB_CLIENT_SECRET: "invented-value" },
-      HAIL_WEBSITE_SESSION_SECRET: SETTINGS.sessionSecret,
-      ...env,
-    } as CloudflareEnv);
-  }
   const post = (path: string, body: string, headers = {}) =>
     new Request(`${ORIGIN}${path}`, { method: "POST", body, headers });
 

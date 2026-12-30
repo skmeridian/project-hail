@@ -11,8 +11,10 @@ import { healthPage } from "./healthPage.js";
 import { copyPage } from "./copyPage.js";
 import { statusText } from "./statusText.js";
 import { MAX_BYTES, parseEnvelope } from "./wire.js";
-import type { Envelope } from "./wire.js";
+import type { Envelope, SiteFacts } from "./wire.js";
 import type { SnapshotEntry, StatusSnapshot } from "../core/statusSnapshot.js";
+import type { WaitingChange } from "./changeAnswer.js";
+import { encodeAnswer } from "./changeAnswer.js";
 
 const SIGNIN_COOKIE = "__Host-hail-signin";
 const SESSION_COOKIE = "__Host-hail";
@@ -67,6 +69,11 @@ export interface SitePorts {
   ) => Promise<T>;
   /** The status as it is now, for a site next to the database. */
   readonly read?: () => Promise<Envelope>;
+  readonly changes?: {
+    readonly waiting: (now: Date) => Promise<readonly WaitingChange[]>;
+    /** What Hail says became of them. One it has received is not handed out again. */
+    readonly heard: (results: SiteFacts["results"]) => Promise<void>;
+  };
   readonly useOnce: UseOnce;
   readonly viewFor: (envelope: Envelope, accountId: string) => Promise<StatusSnapshot | null>;
   readonly fetch: (
@@ -333,6 +340,7 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
         ports.log("site.report.refused", { status: 413 });
         return response(413);
       }
+      let heardResults: SiteFacts["results"] = [];
       const result = await transact((stored) => {
         const fresh =
           stored !== null && now.getTime() - stored.arrivedAt.getTime() < RETAIN_MS ? stored : null;
@@ -347,6 +355,7 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
           stored: fresh,
         });
         if (verdict.kind === "refused") return { result: verdict.status };
+        heardResults = verdict.envelope.changes?.results ?? [];
         const next = {
           raw: new TextDecoder().decode(raw),
           readAt: verdict.envelope.readAt,
@@ -358,7 +367,21 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
         result === 204 ? "site.report.stored" : "site.report.refused",
         result === 204 ? undefined : { status: result },
       );
-      return response(result);
+      if (result !== 204) return response(result);
+      if (ports.changes === undefined) return response(result);
+      try {
+        await ports.changes.heard(heardResults);
+      } catch {
+        ports.log("site.changes.unnoted");
+      }
+      try {
+        return response(200, encodeAnswer(await ports.changes.waiting(now)), {
+          "content-type": "application/json; charset=utf-8",
+        });
+      } catch {
+        ports.log("site.changes.unread");
+        return response(result);
+      }
     }
     if (path === "/sign-in") return signIn(now);
     if (path === "/callback") {

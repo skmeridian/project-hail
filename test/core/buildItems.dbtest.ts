@@ -30,6 +30,35 @@ describe("postgres build items", () => {
     await runBuildItemContract(createPgBuildItemStore(db.db));
   });
 
+  it("saves line places without revising rows and clears only this repository", async () => {
+    const store = createPgBuildItemStore(db.db);
+    const repo = { forge: "github", repoId: "places-repo", repo: "octo-org/widgets" };
+    const other = { ...repo, repoId: "other-places-repo" };
+    for (const [target, issue] of [
+      [repo, 1],
+      [repo, 2],
+      [other, 1],
+    ] as const)
+      await store.insert({ ...target, issue, state: "waiting" });
+    const before = await store.get({ ...repo, issue: 1 });
+    assert.ok(before);
+    await store.savePlaces(
+      repo,
+      new Map([
+        [1, 1],
+        [2, 2],
+      ]),
+    );
+    const placed = await store.get({ ...repo, issue: 1 });
+    assert.ok(placed);
+    assert.equal(placed.place, 1);
+    assert.equal(placed.revision, before.revision);
+    await store.savePlaces(repo, new Map([[2, 1]]));
+    assert.equal((await store.get({ ...repo, issue: 1 }))?.place, null);
+    assert.equal((await store.get({ ...repo, issue: 2 }))?.place, 1);
+    assert.equal((await store.get({ ...other, issue: 1 }))?.place, null);
+  });
+
   it("allows at most one planning or building row per repository", async () => {
     const store = createPgBuildItemStore(db.db);
     const first = {

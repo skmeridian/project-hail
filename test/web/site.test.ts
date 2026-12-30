@@ -15,6 +15,12 @@ import type {
   CloudflareDurableObjectState,
   CloudflareEnv,
 } from "../../deploy/cloudflare/runtime.js";
+import {
+  changeCount,
+  insertChange,
+  storeWith,
+  storedChangeState,
+} from "./support/sqliteSiteStore.js";
 
 const NOW = new Date("2031-03-04T12:00:00.000Z");
 const PUSH_KEY = "an invented push secret for local tests only";
@@ -22,6 +28,8 @@ const SESSION_KEY = "an invented session secret for local tests only";
 const entry: StatusSnapshot["pullRequests"]["entries"][number] = {
   repository: "octo-org/widgets",
   number: 7,
+  place: null,
+  order: null,
   state: "needs-you",
   who: "author",
   cause: "A review needs an answer.",
@@ -60,6 +68,12 @@ function setup(
     readonly githubClientId?: string;
     readonly githubClientSecret?: string;
     readonly directRead?: Envelope;
+    readonly waiting?: () => Promise<
+      readonly { readonly id: string; readonly raw: string; readonly signature: string }[]
+    >;
+    readonly failingWaiting?: boolean;
+    readonly failingHeard?: boolean;
+    readonly events?: string[];
   } = {},
 ): {
   readonly site: ReturnType<typeof createSite>;
@@ -103,6 +117,25 @@ function setup(
     ...(options.directRead === undefined
       ? {}
       : { read: () => Promise.resolve(options.directRead as Envelope) }),
+    ...(options.waiting === undefined &&
+    options.failingWaiting !== true &&
+    options.failingHeard !== true
+      ? {}
+      : {
+          changes: {
+            heard: () => {
+              options.events?.push("heard");
+              if (options.failingHeard === true) return Promise.reject(new Error("unavailable"));
+              return Promise.resolve();
+            },
+            waiting: () => {
+              options.events?.push("waiting");
+              return options.failingWaiting === true
+                ? Promise.reject(new Error("unreadable"))
+                : Promise.resolve(options.waiting?.() ?? []);
+            },
+          },
+        }),
     useOnce: (id) => {
       const first = !used.has(id);
       used.add(id);
@@ -160,16 +193,182 @@ function cookieHeader(
   return cookies.find((item) => item.startsWith(`${name}=`))?.split(";")[0];
 }
 
-function envelope(at: Date, account = "101", view = snapshot): string {
+function envelope(
+  at: Date,
+  account = "101",
+  view = snapshot,
+  changes?: Envelope["changes"],
+): string {
   return fitEnvelope((): Envelope => ({
     schema: 1,
     readAt: at,
     everySeconds: 60,
     views: [{ readers: [account], snapshot: { ...view, readAt: at } }],
+    ...(changes === undefined ? {} : { changes }),
   }));
 }
 
 describe("website site core", () => {
+  it("offers recent waiting changes oldest first, caps at twenty, and retains rows for 30 days", async () => {
+    const disabled = storeWith({});
+    const enabled = storeWith({ HAIL_WEBSITE_CHANGES: "on" });
+    const now = Date.now();
+    for (let index = 0; index < 22; index += 1) {
+      const number = String(index + 1).padStart(12, "0");
+      insertChange(enabled, {
+        id: `123e4567-e89b-42d3-a456-${number}`,
+        account: "101",
+        at: now - index * 1000,
+        raw: "opaque",
+        signature: "a".repeat(86),
+      });
+    }
+    insertChange(enabled, {
+      id: "123e4567-e89b-42d3-a456-999999999999",
+      account: "101",
+      at: now - 3_600_001,
+      raw: "old",
+      signature: "a".repeat(86),
+    });
+    const raw = new TextEncoder().encode(
+      fitEnvelope(() => ({
+        schema: 1,
+        readAt: new Date(),
+        everySeconds: 60,
+        views: [{ readers: ["101"], snapshot: { ...snapshot, readAt: new Date() } }],
+      })),
+    );
+    const signed = signBody(PUSH_KEY, new Date(), raw);
+    const request = () =>
+      new Request("https://status.example.invalid/snapshot", {
+        method: "PUT",
+        headers: { "x-hail-time": signed.time, "x-hail-signature": signed.signature },
+        body: raw,
+      });
+    assert.equal((await disabled.fetch(request())).status, 204);
+    const response = await enabled.fetch(request());
+    assert.equal(response.status, 200);
+    const answer = (await response.json()) as {
+      readonly changes: readonly { readonly id: string }[];
+    };
+    assert.equal(answer.changes.length, 20);
+    assert.equal(answer.changes[0]?.id, "123e4567-e89b-42d3-a456-000000000022");
+    assert.equal(answer.changes[19]?.id, "123e4567-e89b-42d3-a456-000000000003");
+    await enabled.alarm();
+    assert.equal(changeCount(enabled), 23);
+    const oldOnly = storeWith({ HAIL_WEBSITE_CHANGES: "on" });
+    insertChange(oldOnly, {
+      id: "123e4567-e89b-42d3-a456-999999999998",
+      account: "101",
+      at: Date.now() - 30 * 86_400_000 - 1,
+      raw: "old",
+      signature: "a".repeat(86),
+    });
+    await oldOnly.alarm();
+    assert.equal(changeCount(oldOnly), 0);
+  });
+
+  it("returns waiting changes only after an accepted report and falls back when reading fails", async () => {
+    const change = {
+      id: "123e4567-e89b-42d3-a456-426614174000",
+      raw: "opaque",
+      signature: "a".repeat(86),
+    };
+    const send = async (app: ReturnType<typeof setup>) => {
+      const raw = new TextEncoder().encode(envelope(NOW));
+      const signed = signBody(PUSH_KEY, NOW, raw);
+      return app.site({
+        method: "PUT",
+        path: "/snapshot",
+        headers: { "x-hail-time": signed.time, "x-hail-signature": signed.signature },
+        body: raw,
+      });
+    };
+    const accepted = await send(setup({ waiting: () => Promise.resolve([change]) }));
+    assert.equal(accepted.status, 200);
+    assert.deepEqual(JSON.parse(String(accepted.body)), { schema: 1, changes: [change] });
+    const failed = setup({ failingWaiting: true });
+    assert.equal((await send(failed)).status, 204);
+    assert.ok(failed.logs.includes("site.changes.unread"));
+    const conflict = setup({ waiting: () => Promise.resolve([change]) });
+    const older = new TextEncoder().encode(envelope(new Date(NOW.getTime() - 1000)));
+    const fresh = new TextEncoder().encode(envelope(NOW));
+    const headersFor = (body: Uint8Array) => signBody(PUSH_KEY, NOW, body);
+    const freshSigned = headersFor(fresh);
+    await conflict.site({
+      method: "PUT",
+      path: "/snapshot",
+      headers: { "x-hail-time": freshSigned.time, "x-hail-signature": freshSigned.signature },
+      body: fresh,
+    });
+    const oldSigned = headersFor(older);
+    const refused = await conflict.site({
+      method: "PUT",
+      path: "/snapshot",
+      headers: { "x-hail-time": oldSigned.time, "x-hail-signature": oldSigned.signature },
+      body: older,
+    });
+    assert.equal(refused.status, 409);
+  });
+
+  it("hands a change out until Hail has it, and keeps the end that Hail names", async () => {
+    const store = storeWith({ HAIL_WEBSITE_CHANGES: "on" });
+    const id = "123e4567-e89b-42d3-a456-426614174000";
+    const change = { id, raw: "opaque", signature: "a".repeat(86) };
+    insertChange(store, { ...change, account: "101", at: Date.now() });
+    const facts = {
+      ...{ revision: 1, state: "on" as const, people: [], settings: [] },
+      ...{ agents: [], max: {}, loosen: [] },
+    };
+    let turn = 0;
+    const report = async (state: "received" | "applied" | "refused" | null) => {
+      const at = new Date(Date.now() - 60_000 + ++turn);
+      const reason = state === "refused" ? ("no-rights" as const) : null;
+      const results = state === null ? [] : [{ id, state, reason, at }];
+      const raw = new TextEncoder().encode(envelope(at, "101", snapshot, { ...facts, results }));
+      const signed = signBody(PUSH_KEY, new Date(), raw);
+      const response = await store.fetch(
+        new Request("https://status.example.invalid/snapshot", {
+          method: "PUT",
+          headers: { "x-hail-time": signed.time, "x-hail-signature": signed.signature },
+          body: raw,
+        }),
+      );
+      assert.equal(response.status, 200);
+      const { changes } = (await response.json()) as { readonly changes: unknown };
+      return [changes, storedChangeState(store, id)];
+    };
+    assert.deepEqual(await report(null), [[change], "waiting"]);
+    assert.deepEqual(await report(null), [[change], "waiting"], "an answer can get lost");
+    assert.deepEqual(await report("received"), [[], "received"]);
+    assert.deepEqual(await report("refused"), [[], "refused"]);
+    assert.deepEqual(await report("received"), [[], "refused"]);
+    assert.deepEqual(await report("applied"), [[], "refused"]);
+  });
+
+  it("hears outcomes before waiting and logs a failed outcome write", async () => {
+    const events: string[] = [];
+    const accepted = setup({ events, waiting: () => Promise.resolve([]) });
+    const raw = new TextEncoder().encode(envelope(NOW));
+    const signed = signBody(PUSH_KEY, NOW, raw);
+    await accepted.site({
+      method: "PUT",
+      path: "/snapshot",
+      headers: { "x-hail-time": signed.time, "x-hail-signature": signed.signature },
+      body: raw,
+    });
+    assert.deepEqual(events, ["heard", "waiting"]);
+    const failed = setup({ failingHeard: true });
+    const result = await failed.site({
+      method: "PUT",
+      path: "/snapshot",
+      headers: { "x-hail-time": signed.time, "x-hail-signature": signed.signature },
+      body: raw,
+    });
+    assert.equal(result.status, 200);
+    assert.ok(failed.logs.includes("site.changes.unnoted"));
+  });
+
   it("takes the sender's signed fitEnvelope bytes and renders only the named view", async () => {
     const app = setup();
     const raw = new TextEncoder().encode(envelope(NOW));
@@ -224,6 +423,47 @@ describe("website site core", () => {
     assert.match(await only("repo=octo-org%2Fwidgets"), /octo-org\/widgets#7/u);
     assert.doesNotMatch(await only("repo=octo-org%2Fgadgets"), /octo-org\/widgets#7/u);
     assert.deepEqual(app.logs, ["site.report.stored", "site.signin.done"]);
+  });
+
+  it("keeps the change facts out of status, health and AI text", async () => {
+    const marker = "DO_NOT_SHOW_FACTS_731";
+    const facts: NonNullable<Envelope["changes"]> = {
+      revision: 2,
+      state: "on",
+      people: [],
+      settings: [
+        {
+          repo: null,
+          path: "build.order.top",
+          value: marker,
+          source: "file",
+          by: null,
+          at: null,
+          until: null,
+          covers: false,
+          beaten: false,
+        },
+      ],
+      agents: [],
+      max: {},
+      loosen: [],
+      results: [],
+    };
+    const app = setup();
+    const raw = new TextEncoder().encode(envelope(NOW, "101", snapshot, facts));
+    const signed = signBody(PUSH_KEY, NOW, raw);
+    await app.site({
+      method: "PUT",
+      path: "/snapshot",
+      headers: { "x-hail-time": signed.time, "x-hail-signature": signed.signature },
+      body: raw,
+    });
+    const cookie = await sessionCookie(app.site);
+    for (const path of ["/", "/health", "/copy"]) {
+      const page = await app.site({ method: "GET", path, headers: { cookie } });
+      assert.equal(page.status, 200, path);
+      assert.doesNotMatch(String(page.body), new RegExp(marker), path);
+    }
   });
 
   it("serves item pages from the reader's view and makes invalid, hidden and absent items identical 404s", async () => {

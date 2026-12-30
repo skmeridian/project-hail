@@ -1,3 +1,4 @@
+import type { GivenPlace } from "./issueStatus.js";
 import { DEFAULT_IDLE_TIMEOUT_MS } from "../util/idleTimeout.js";
 import { describeRun } from "./runActivity.js";
 import type { ShadowOutcome } from "./shadowDecisions.js";
@@ -10,6 +11,8 @@ export interface StatusFacts {
   readonly threadKey: string;
   readonly repo: string;
   readonly number: number;
+  /** The place in the merge line that a person gave it. */
+  readonly order?: GivenPlace | null;
   /** The newest head Hail has seen; null when it recorded none. */
   readonly head: string | null;
   readonly closedAt: Date | null;

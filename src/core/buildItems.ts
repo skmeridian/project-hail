@@ -162,6 +162,8 @@ export interface BuildResultFacts {
 }
 
 export interface BuildItem extends BuildItemKey {
+  /** Current position in the repository's issue line; null outside the line. */
+  readonly place: number | null;
   readonly state: BuildItemState;
   readonly reason: string | null;
   readonly optedBy: string | null;
@@ -481,6 +483,8 @@ export interface BuildItemStore {
   parts(repo: BuildRepo, parent: number): Promise<readonly BuildItem[]>;
   /** Every issue row in the immutable repository, in issue order. */
   list(repo: BuildRepo): Promise<readonly BuildItem[]>;
+  /** Sets all places for one repository in one write without changing row revisions. */
+  savePlaces(repo: BuildRepo, places: ReadonlyMap<number, number>): Promise<void>;
   /** Every row of a code host whose pull request is being opened or is open, in all repositories. */
   begun(forge: string): Promise<readonly BuildItem[]>;
   /** Rows on this forge that name a pull request number; callers verify repository ids. */

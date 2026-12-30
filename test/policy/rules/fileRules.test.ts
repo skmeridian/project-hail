@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { ChangedFile } from "../../../src/forge/types.js";
+import type { ApprovalRecord, ChangedFile, CheckRun } from "../../../src/forge/types.js";
 import { approvalBy, files, HEAD, rolesOf } from "../fixtures.js";
 import { added, findings, pullRequest } from "./support.js";
+import { evaluateRule } from "../../../src/policy/rules/index.js";
 
 describe("tests-changed-with-source", () => {
   const check = (changed: ChangedFile[], params: unknown = {}) =>
@@ -96,6 +97,64 @@ describe("lockfile-only-change", () => {
     assert.equal(check("pnpm-lock.yaml"), 1);
     assert.equal(check("pnpm-lock.yaml", "package.json"), 0);
     assert.equal(check("src/a.ts"), 0);
+  });
+});
+
+describe("visual-approval", () => {
+  const runRule = (
+    changed: ChangedFile[],
+    approvers: readonly ApprovalRecord[] = [],
+    checks: readonly CheckRun[] = [],
+    params: unknown = { paths: ["images/**"] },
+    approverRoles = rolesOf(["bob", "alice", "hail-bot[bot]", "carol"]),
+  ) =>
+    evaluateRule("visual-approval", params, {
+      bots: { ids: [], logins: ["hail-bot[bot]"] },
+      pr: pullRequest(),
+      approval: { state: "none", approvers },
+      approverRoles,
+      files: changed,
+      checks,
+    });
+  const evaluate = (
+    changed: ChangedFile[],
+    approvers: readonly ApprovalRecord[] = [],
+    checks: readonly CheckRun[] = [],
+    params: unknown = { paths: ["images/**"] },
+  ) =>
+    findings("visual-approval", params, {
+      pr: pullRequest(),
+      approval: { state: "none", approvers },
+      approverRoles: rolesOf(["bob", "alice", "hail-bot[bot]", "carol"]),
+      files: changed,
+      checks,
+    });
+
+  it("counts both rename paths and ignores changes outside configured paths", () => {
+    assert.equal(evaluate(files("src/a.png")).length, 0);
+    assert.equal(
+      evaluate([{ path: "src/new.png", previousPath: "images/old.png", status: "renamed" }]).length,
+      1,
+    );
+  });
+
+  it("requires current-head approvals from eligible humans only", () => {
+    const old = approvalBy("bob", "b".repeat(40));
+    const author = approvalBy("alice", HEAD);
+    const bot = approvalBy("hail-bot[bot]", HEAD);
+    assert.equal(evaluate(files("images/a.png"), [old]).length, 1);
+    assert.equal(evaluate(files("images/a.png"), [author, bot]).length, 1);
+    assert.equal(evaluate(files("images/a.png"), [approvalBy("bob", HEAD)]).length, 0);
+    const unread = runRule(
+      files("images/a.png"),
+      [approvalBy("bob", HEAD)],
+      [],
+      { paths: ["images/**"] },
+      [],
+    );
+    assert.deepEqual(unread.kind === "unreadable" ? unread.missing : [], [
+      "the role of an account that approved",
+    ]);
   });
 });
 

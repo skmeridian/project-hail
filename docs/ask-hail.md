@@ -8,7 +8,7 @@ hail status octo-org/widgets#12            # one pull request or issue, also a c
 hail status --repo octo-org/widgets --json # for scripts and assistants
 ```
 
-The list holds the open pull requests, the unfinished issues, and the issues that stopped in the last seven days. The place of an issue in the line is not shown yet.
+The list holds the open pull requests, the unfinished issues, and the issues that stopped in the last seven days. An issue that waits has its place in the line. Hail works the places out each time it chooses what comes next, so while it is at work on one issue, a new one has no place yet and an old one can still have the place from before.
 
 ```
 octo-org/widgets#12: a maintainer must act. The pull request changes more files than the limit allows.
@@ -34,6 +34,8 @@ Whoever has `HAIL_DATABASE_URL` is an operator (see [authorization.md](authoriza
 1. An administrator runs [`deploy/postgres/reader.sql`](../deploy/postgres/reader.sql) once, in the schema that holds Hail's tables, and again after an update of Hail.
 2. They make a login for each reader: `CREATE ROLE status_alice LOGIN PASSWORD '...' IN ROLE hail_reader;`
 3. The assistant's environment gets `HAIL_READ_DATABASE_URL`, and **not** `HAIL_DATABASE_URL`.
+
+When `website.changes.enabled` is on, give the sender a publisher login instead: `CREATE ROLE status_publisher LOGIN PASSWORD '...' IN ROLE hail_publisher;`. It can also read the changes in force and what became of each one, and hand over a signed change through `hail_site.keep`. It cannot read or write the messages themselves, and a login of `hail_reader` can do none of this. The `hail publish-status` login must use this role, and an administrator must have run `reader.sql` after `hail migrate`.
 
 The account sees views without payloads, errors, patches, prompts, comments, findings and names of people. Postgres refuses it everything else. Reason codes pass only when they are on the closed list in the file; any other word becomes empty, and the answer says that the reason is not known. Names of tools have such a list too. External reviewers all appear as `external`, and only the newest verdict among them is shown. It sees all repositories of the installation.
 

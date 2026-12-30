@@ -9,6 +9,8 @@ const now = new Date("2031-03-04T12:00:00.000Z");
 const base: SnapshotEntry = {
   repository: "octo-org/widgets",
   number: 7,
+  place: null,
+  order: null,
   kind: "pull-request",
   state: "needs-you",
   who: "author",
@@ -63,6 +65,20 @@ describe("plain status text", () => {
     assert.match(dead, /How things stand now is not known\./u);
     assert.doesNotMatch(dead, /Needs a person|A fixed sentence/u);
   });
+  it("tells an issue's place and the person's order in words", () => {
+    const issue = {
+      ...base,
+      kind: "issue" as const,
+      place: 3,
+      order: { kind: "next" as const, position: null },
+    };
+    assert.match(statusText(snap([issue]), { now }), /Place in line: 3\./u);
+    assert.match(statusText(snap([issue]), { now }), /A person put it next\./u);
+    const positioned = { ...issue, place: null, order: { kind: "position" as const, position: 2 } };
+    assert.match(statusText(snap([positioned]), { now }), /A person put it at position 2\./u);
+    const deferred = { ...issue, place: null, order: { kind: "not-now" as const, position: null } };
+    assert.match(statusText(snap([deferred]), { now }), /A person said not now\./u);
+  });
   it("leaves out the end when it is too long, never what needs a person, and counts it", () => {
     const many = Array.from({ length: 50 }, (_, index) => ({
       ...{ ...base, number: index + 1, cause: "x".repeat(1600) },
@@ -84,6 +100,8 @@ describe("plain status text", () => {
   it("tells all about one entry, also by its short name, and names no command", () => {
     const issue: SnapshotEntry = {
       ...{ ...base, kind: "issue", number: 3, state: "split", pullRequest: 7, command: null },
+      place: 3,
+      order: null,
       parts: [{ number: 1, issue: 4, done: true }],
     };
     const run: SnapshotEntry["runs"][number] = {

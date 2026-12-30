@@ -83,27 +83,6 @@ const placeOf = (moved: Moved): Place =>
 export class PgSiteChangeStore {
   constructor(private readonly db: Db) {}
 
-  async keep(id: string, raw: string, signature: string): Promise<boolean> {
-    return this.db.retry("replay-safe", () =>
-      this.db.transaction(async (tx) => {
-        await tx.query(
-          "SELECT pg_advisory_xact_lock(hashtextextended('hail.site_change.queue', 0))",
-        );
-        const known = await tx.query<{ id: string }>("SELECT id FROM site_change WHERE id = $1", [
-          id,
-        ]);
-        if (known.rows.length > 0) return false;
-        const inserted = await tx.query<{ id: string }>(
-          `INSERT INTO site_change (id, raw, signature)
-         SELECT $1::uuid, $2, $3 WHERE (SELECT count(*) FROM site_change WHERE state = 'waiting') < 200
-         ON CONFLICT (id) DO NOTHING RETURNING id`,
-          [id, raw, signature],
-        );
-        return inserted.rows.length > 0;
-      }),
-    );
-  }
-
   async waiting(limit: number): Promise<
     readonly {
       readonly id: string;

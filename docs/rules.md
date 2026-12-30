@@ -70,6 +70,7 @@ A required rule **fails closed**. If Hail cannot read what the rule needs (the l
 | `changelog-fragment-required`     | A changelog entry is included              | `off`   | yes     | maintainer    |
 | `forbidden-paths`                 | No forbidden path is touched               | `off`   | no      | operator      |
 | `dependency-added-needs-approval` | Dependency changes are approved by a human | `off`   | no      | maintainer    |
+| `visual-approval`                 | Visual changes are approved by a human     | `off`   | no      | maintainer    |
 | `lockfile-only-change`            | A lockfile does not change alone           | `off`   | no      | maintainer    |
 | `no-new-skip-markers`             | No new skip or TODO markers                | `off`   | yes     | maintainer    |
 | `commit-signoff`                  | Every commit is signed off                 | `off`   | no      | maintainer    |
@@ -123,6 +124,14 @@ A required rule **fails closed**. If Hail cannot read what the rule needs (the l
 
 - `manifests` (default `["**/package.json","**/Cargo.toml","**/pyproject.toml","**/requirements*.txt","**/go.mod","**/Gemfile","**/composer.json","**/pom.xml","**/build.gradle*","**/*.csproj"]`): Globs of dependency manifests.
 - `approvals` (default `1`): Approvals of the current commit needed when a manifest changed. Who counts is the same as for `human-approvals`.
+
+### `visual-approval`
+
+- `paths` (required): Globs of the files whose change a person has to look at. A rename counts at both names.
+- `approvals` (default `1`): Approvals of the current commit needed when such a file changed. Who counts is the same as for `human-approvals`.
+- `check` (default `none`): Exact name of the repository's check that makes the pictures or the clip. Nobody is asked before it succeeded.
+
+What only an eye can judge: pictures, clips, a design. Hail looks at nothing itself. With `check`, it waits until the repository's own check has made the pictures for this commit, and then asks for the approval; the message names that check, and the files. A check that failed or was left out holds the pull request, because there is nothing to look at. An approval counts for one commit only: after any new commit somebody approves again, also when it did not touch such a file.
 
 ### `lockfile-only-change`
 

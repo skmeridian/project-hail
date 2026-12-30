@@ -6,6 +6,10 @@ import { STATUS_STATES } from "../core/status.js";
 import { DUE_JOBS, MOST_PAUSES, PAUSED_PROGRAMS, PAUSE_REASONS } from "../core/statusHealth.js";
 import { safeCode } from "../core/statusReasons.js";
 import { isValidRepoSlug } from "../util/threadKey.js";
+import { SITE_SETTINGS } from "../util/siteSettingList.js";
+import { SITE_REFUSALS } from "../util/siteRefusal.js";
+import type { SiteRefusal } from "../util/siteRefusal.js";
+import { validChangeValue } from "./changeMessage.js";
 
 export interface Envelope {
   readonly schema: 1;
@@ -14,6 +18,36 @@ export interface Envelope {
   readonly views: readonly {
     readonly readers: readonly string[];
     readonly snapshot: StatusSnapshot;
+  }[];
+  readonly changes?: SiteFacts | null;
+}
+
+export interface SiteFacts {
+  readonly revision: number;
+  readonly state: "on" | "refused" | "too-large";
+  readonly people: readonly {
+    readonly account: string;
+    readonly repositories: readonly string[];
+  }[];
+  readonly settings: readonly {
+    readonly repo: string | null;
+    readonly path: string;
+    readonly value: unknown;
+    readonly source: "file" | "default" | "website";
+    readonly by: string | null;
+    readonly at: Date | null;
+    readonly until: Date | null;
+    readonly covers: boolean;
+    readonly beaten: boolean;
+  }[];
+  readonly agents: readonly { readonly name: string; readonly models: readonly string[] }[];
+  readonly max: Readonly<Record<string, number | string>>;
+  readonly loosen: readonly string[];
+  readonly results: readonly {
+    readonly id: string;
+    readonly state: "received" | "applied" | "refused";
+    readonly reason: SiteRefusal | null;
+    readonly at: Date;
   }[];
 }
 
@@ -82,6 +116,15 @@ const entrySchema = z
   .object({
     repository,
     number: positive,
+    place: positive.max(100_000).nullable(),
+    order: z
+      .object({
+        kind: z.enum(["next", "position", "not-now"]),
+        position: positive.max(1_000).nullable(),
+      })
+      .strict()
+      .refine((value) => (value.kind === "position") === (value.position !== null))
+      .nullable(),
     state,
     who: z.enum(["nobody", "author", "maintainer", "operator"]),
     cause: plainText,
@@ -190,6 +233,87 @@ const snapshotSchema = z
   .strict()
   .readonly();
 
+const jsonValue = z.unknown().refine(validChangeValue);
+const factsSchema = z
+  .object({
+    revision: nonnegative,
+    state: z.enum(["on", "refused", "too-large"]),
+    people: z
+      .array(
+        z
+          .object({
+            account: z.string().regex(/^\d{1,20}$/u),
+            repositories: z.array(repository).max(200),
+          })
+          .strict()
+          .readonly(),
+      )
+      .max(200)
+      .readonly(),
+    settings: z
+      .array(
+        z
+          .object({
+            repo: repository.nullable(),
+            path: z
+              .string()
+              .refine((value) => SITE_SETTINGS.some((setting) => setting.path === value)),
+            value: jsonValue.nullable(),
+            source: z.enum(["file", "default", "website"]),
+            by: z
+              .string()
+              .regex(/^\d{1,20}$/u)
+              .nullable(),
+            at: isoDate.nullable(),
+            until: isoDate.nullable(),
+            covers: z.boolean(),
+            beaten: z.boolean(),
+          })
+          .strict()
+          .readonly(),
+      )
+      .max(2000)
+      .readonly(),
+    agents: z
+      .array(
+        z
+          .object({ name: narrowText, models: z.array(narrowText).max(50).readonly() })
+          .strict()
+          .readonly(),
+      )
+      .max(50)
+      .readonly(),
+    max: z.record(
+      z.string().refine((value) => SITE_SETTINGS.some((setting) => setting.path === value)),
+      z.union([z.number().finite().positive(), narrowText]),
+    ),
+    loosen: z
+      .array(z.string().refine((value) => SITE_SETTINGS.some((setting) => setting.path === value)))
+      .readonly(),
+    results: z
+      .array(
+        z
+          .object({
+            id: z.string().uuid(),
+            state: z.enum(["received", "applied", "refused"]),
+            reason: z.enum(SITE_REFUSALS).nullable(),
+            at: isoDate,
+          })
+          .strict()
+          .readonly(),
+      )
+      .max(500)
+      .readonly(),
+  })
+  .strict()
+  .readonly();
+
+/** The first field of the block that the website would not take, or null. */
+export function wrongFact(facts: SiteFacts): string | null {
+  const read = factsSchema.safeParse(JSON.parse(JSON.stringify(facts)));
+  return read.success ? null : pathOf(read.error);
+}
+
 const envelopeSchema = z
   .object({
     schema: z.literal(1),
@@ -207,6 +331,8 @@ const envelopeSchema = z
       )
       .max(100)
       .readonly(),
+    /** Absent or null in reports from older Hail versions. */
+    changes: factsSchema.nullable().default(null),
   })
   .strict()
   .readonly()
@@ -238,6 +364,13 @@ const snapshotToSchema = (value: StatusSnapshot): ParsedSnapshot => value;
 const schemaToEntry = (value: z.output<typeof entrySchema>): SnapshotEntry => value;
 const entryToSchema = (value: SnapshotEntry): z.output<typeof entrySchema> => value;
 void [schemaToSnapshot, snapshotToSchema, schemaToEntry, entryToSchema];
+
+/** Where the first problem is. What follows `counts` or `max` is a key of the sender's own, which is not repeated. */
+function pathOf({ issues }: z.ZodError): string {
+  const steps = issues[0]?.path.map(String) ?? [];
+  const last = steps.findIndex((step) => step === "counts" || step === "max");
+  return (last < 0 ? steps : steps.slice(0, last + 1)).join(".") || "envelope";
+}
 
 const fits = (raw: string): boolean => Buffer.byteLength(raw, "utf8") <= MAX_BYTES;
 
@@ -290,11 +423,7 @@ export function parseEnvelope(raw: string | Uint8Array): ParseEnvelopeResult {
   }
   const parsed = envelopeSchema.safeParse(value);
   if (!parsed.success) {
-    const steps = parsed.error.issues[0]?.path.map(String) ?? [];
-    // What follows `counts` is a key of the sender's own, which is not repeated.
-    const counts = steps.indexOf("counts");
-    const path = (counts < 0 ? steps : steps.slice(0, counts + 1)).join(".") || "envelope";
-    return { ok: false, why: `field:${path}` };
+    return { ok: false, why: `field:${pathOf(parsed.error)}` };
   }
   return { ok: true, envelope: parsed.data };
 }

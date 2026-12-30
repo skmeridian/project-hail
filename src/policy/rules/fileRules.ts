@@ -1,7 +1,9 @@
 /** Rules over the files a pull request changes. Paths are compared as the code host reports them. */
-import type { ChangedFile } from "../../forge/types.js";
+import { currentChecks } from "../../forge/types.js";
+import type { ChangedFile, CheckRun } from "../../forge/types.js";
 import { changedPaths, matchesAny } from "../paths.js";
 import { RULE_PARAMS } from "./params.js";
+import type { RuleFinding } from "./types.js";
 import { addedLines, APPROVER_ROLE, approvalState, humanApprovalsAtHead } from "./text.js";
 import { defineRule } from "./types.js";
 
@@ -156,6 +158,85 @@ export const dependencyAddedNeedsApproval = defineRule({
         ];
   },
 });
+
+/**
+ * What only an eye can judge is approved by a person at the current head.
+ * With `check`, the pictures come from the repository's own check, so nobody
+ * is asked before it has succeeded at this head.
+ */
+export const visualApproval = defineRule({
+  id: "visual-approval",
+  title: "Visual changes are approved by a human",
+  defaultMode: "off",
+  params: RULE_PARAMS["visual-approval"],
+  paramHelp: {
+    paths:
+      "Globs of the files whose change a person has to look at. A rename counts at both names.",
+    approvals:
+      "Approvals of the current commit needed when such a file changed. Who counts is the same as for `human-approvals`.",
+    check:
+      "Exact name of the repository's check that makes the pictures or the clip. Nobody is asked before it succeeded.",
+  },
+  needs: ["files", "pr", "checks", "approval", "approverRoles"],
+  unneeded: (files, params) =>
+    matching(files, params.paths).length === 0
+      ? ["checks", "approval", "approverRoles"]
+      : params.check === undefined
+        ? ["checks"]
+        : [],
+  fixable: false,
+  waivableBy: "maintainer",
+  waitsForApproval: true,
+  notice: {
+    what: "This changes something that a person has to look at.",
+    why: "This repository requires a person who may approve merges to look at every change of these files.",
+    actions: [
+      "Ask somebody other than the author who may approve merges (a maintainer by default) to look at the result and approve the current head commit.",
+    ],
+  },
+  check(context, params) {
+    const hits = matching(context.files, params.paths);
+    if (hits.length === 0) return [];
+    if (params.check !== undefined) {
+      const before = pictureStop(context.checks, context.pr.headSha, params.check);
+      if (before !== null) return [before];
+    }
+    const { pr, approval, approverRoles, bots } = context;
+    const have = humanApprovalsAtHead(pr, approval, approverRoles, bots);
+    const state = approvalState(have, params.approvals);
+    if (state === "unread") return { unread: APPROVER_ROLE };
+    if (state === "met") return [];
+    const where =
+      params.check === undefined ? "" : ` What to look at is in the check \`${params.check}\`.`;
+    return [
+      {
+        message: `It has ${String(have.count)} of ${String(params.approvals)} required approval(s) of the current commit by people who may approve merges.${where}`,
+        paths: evidence(hits),
+      },
+    ];
+  },
+});
+
+/** Why there is nothing to look at yet, or null when the check has made it for this head. */
+function pictureStop(checks: readonly CheckRun[], head: string, name: string): RuleFinding | null {
+  const runs = currentChecks(checks, head).filter((run) => run.name === name);
+  if (runs.length === 0 || runs.some(({ status }) => status !== "completed"))
+    return {
+      message: `The check \`${name}\`, which makes what there is to look at, has not finished yet.`,
+      before: { reason: "visual-check-pending", stop: "wait" },
+    };
+  if (runs.every(({ conclusion }) => conclusion === "success")) return null;
+  const nothing = runs.every(
+    ({ conclusion }) =>
+      conclusion === "success" || conclusion === "skipped" || conclusion === "neutral",
+  );
+  return {
+    message: nothing
+      ? `The check \`${name}\` was left out, so there is nothing to look at.`
+      : `The check \`${name}\` did not succeed, so there is nothing to look at.`,
+    before: { reason: nothing ? "visual-check-empty" : "visual-check-failed", stop: "park" },
+  };
+}
 
 /** A lockfile does not change without a manifest: resolved dependencies must not move without a reviewable declaration. */
 export const lockfileOnlyChange = defineRule({

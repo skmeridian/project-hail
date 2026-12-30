@@ -19,6 +19,8 @@ Every setting has a default, listed under [`build`](configuration.md#build). Cre
 
 Issues that carry the label already are taken in as well, under the same rules: set by a maintainer, and not edited by anybody else since. Take the label off first where you do not want that. They are built one after the other.
 
+The status page and `hail status` show the place of an issue in that line, as it was when Hail last chose what comes next.
+
 In shadow mode Hail only looks at labelled issues and logs what it would do. No model is called.
 
 ## Start one

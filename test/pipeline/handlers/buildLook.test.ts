@@ -57,6 +57,29 @@ describe("a look at a labelled issue", () => {
     }
   });
 
+  it("keeps the places of those that wait, and goes on when that fails", async () => {
+    for (const [mode, broken, expected] of [
+      ["live", false, [null, 1, 2]],
+      ["live", true, [null, null, null]],
+      ["shadow", false, [undefined, null, null]],
+    ] as const) {
+      const s = await setup();
+      s.w.mode = mode;
+      for (const number of [12, 13, 14]) s.issue(number);
+      await s.stands(13);
+      await s.stands(14);
+      if (broken) s.items.savePlaces = () => Promise.reject(new Error("invented"));
+      s.answers(PLAN);
+      const ended = await s.look();
+      if (mode === "live") assert.equal(ended.reason, "build-planned");
+      const rows = await s.items.list(s.key(12));
+      const placeOf = (issue: number) => rows.find((row) => row.issue === issue)?.place;
+      assert.deepEqual([12, 13, 14].map(placeOf), expected, `${mode} ${String(broken)}`);
+      const warned = s.w.log.events.some(({ name }) => name === "build.places-unsaved.warn");
+      assert.equal(warned, broken);
+    }
+  });
+
   it("queues the next look when a person is asked", async () => {
     const s = await setup();
     s.issue(12);

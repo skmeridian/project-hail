@@ -1,0 +1,1 @@
+Added: `hail status`, its JSON, and the status site show an issue's place in the build line and the person's order for issues and pull requests. The place is the one from when Hail last chose what comes next. Run `deploy/postgres/reader.sql` once more after the upgrade.

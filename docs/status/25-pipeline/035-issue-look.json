@@ -30,7 +30,11 @@
     "src/pipeline/handlers/whileOpening.ts",
     "test/pipeline/handlers/openPull.test.ts",
     "test/pipeline/handlers/followPull.test.ts",
-    "test/forge/github/pulls.test.ts"
+    "test/forge/github/pulls.test.ts",
+    "src/pipeline/build/decideLook.ts",
+    "src/core/buildItemsPg.ts",
+    "test/pipeline/build/decideLook.test.ts",
+    "test/core/buildItems.test.ts"
   ],
   "limits": "Unit tests run the handler through the real job runner with invented issues, agents and stores in memory: planning, order, withdrawal, crashes, pauses, changed text and unread facts, and the build of a planned issue up to its saved result, with an invented checkout and agent. Opening a pull request and following it to its end are tested with an invented code host and checkout, with a worker that dies before and after every single write. The webhook events and the polling of the issue list are built and tested with invented answers, the queries with a real database. Notices, questions, approvals and answers on issues use an invented code host only. The read of issues was not run against GitHub; scripts/live-check has a read-only step for it.",
   "covers": ["job:run.build-look"]

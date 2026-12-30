@@ -17,6 +17,7 @@
 | `pageParts.ts`       | The words and rows that status, health and item pages share                   |
 | `statusPageStyle.ts` | The style, and the `Content-Security-Policy` that allows it and nothing else  |
 | `wire.ts`            | Strict envelope encoding, size fitting and field-by-field parsing             |
+| `changeAnswer.ts`    | Strict, bounded answer format for opaque signed website changes               |
 | `signature.ts`       | HMAC-SHA-256 signing and constant-time verification over raw bytes            |
 | `changeMessage.ts`   | Ed25519 verification of exact, bounded website change messages before parsing |
 | `receive.ts`         | Ordered signature, parse and freshness checks, plus reader view lookup        |
@@ -30,11 +31,14 @@
 - An optional receiver arrival time is the page's freshness clock. The source `readAt` remains in the envelope for ordering and remains the page's clock when no arrival time is supplied.
 - A wire envelope has schema 1, at most 100 views, and a reader id can occur in only one view. The receiver checks the signature against the unparsed bytes before it parses the bounded JSON. Every object is strict, strings, numbers and lists have fixed limits, and parser errors identify only a fixed reason and field path.
 - `encodeEnvelope` refuses JSON over 256 KiB. `fitEnvelope` first reduces runs per entry (10, 3, then 0), then entries, so the worker state and counts still arrive.
+- The optional `changes` block is strictly checked and defaults to null for older Hail reports. It is transport metadata only; status, health and AI text use snapshots and never include it.
 - `receive` returns only status classes, never a parser or signature reason. It refuses an envelope whose facts were read before the stored one, or more than 5 minutes from its own clock in either direction. It does not persist or serve snapshots, authenticate readers, or decide who belongs in a view.
 
 `site.ts` authenticates GitHub sessions and asks `viewFor` for the account on every page request. What it shows comes from the last report (`transact`, at Cloudflare) or straight from the database (`read`, `hail site`); without `transact` it takes no reports. The Cloudflare adapter lives in `deploy/cloudflare` and owns the durable report store. It has not been uploaded to Cloudflare.
 
 `silence.ts` counts only accepted reports. The Cloudflare adapter keeps its times and mail count apart from the report, so report expiry does not stop a silence alert. Mail runs in the Durable Object alarm and never delays the report response.
+
+After a report is stored, `site.ts` gives its change outcomes to the store before asking for waiting messages. The Durable Object records final states only from `waiting`; rows are offered only during their first hour and retained for 30 days.
 
 Conditions for that service:
 

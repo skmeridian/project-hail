@@ -8,6 +8,8 @@
     "src/web/localServer.ts",
     "test/cli/compose/localSite.test.ts",
     "test/web/localServer.test.ts",
+    "test/web/site.test.ts",
+    "deploy/cloudflare/worker.ts",
     "test/cli/reader.dbtest.ts"
   ],
   "limits": "Reads a real Postgres with the reader account in a test; GitHub is invented. The sign-in at the real GitHub, the unit on a host and a proxy in front have never been tried.",

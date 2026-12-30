@@ -37,6 +37,8 @@ const ISSUE: IssueFacts = {
     repoId: "4711",
     repo: "octo-org/widgets",
     issue: 12,
+    place: 3,
+    order: { kind: "position", position: 2 },
     state: "waiting",
     reason: null,
     optedAt: NOW,
