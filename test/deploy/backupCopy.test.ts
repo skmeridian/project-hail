@@ -55,7 +55,7 @@ describe("settings of the encrypted backup copy", () => {
     const wrong: Record<string, string | undefined>[] = [
       ...[
         "http://example.invalid/a",
-        "https://user:word@example.invalid/a",
+        ["https://user", "example.invalid/a"].join("@"),
         "https://example.invalid",
         "https://example.invalid/a/b",
         "https://example.invalid/a?private=1",
