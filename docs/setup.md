@@ -550,6 +550,30 @@ repos:
         - { name: test, source: "app:9001:workflow:.github/workflows/test.yml" }
 ```
 
+### Building from issues
+
+Do this only after the steps above work on the practice repository. [From an issue to a pull request](building.md) says what Hail does and how to answer it. Opening pull requests has not been tried on the real GitHub.
+
+1. The App needs `Issues: write`, `Pull requests: write` and `Contents: write`. Accept the change as in step 1 above.
+2. Create the label `bot:build` in the repository.
+3. Switch on `fix.enabled` as well, or a person has to answer every finding on the pull request.
+4. Raise the budget. The runs that plan and build count for the pull request too, so the 6 runs of this example are soon used up. 12 leaves room for one correction and a few rounds.
+5. Add this, check the configuration and restart the worker:
+
+```yaml
+repos:
+  octo-org/practice:
+    forge: main
+    mode: live
+    build: { enabled: true }
+```
+
+Then put the label `bot:build` on one small issue. A maintainer has to do it.
+
+**It worked when** `hail status` shows the issue, and after planning and building a pull request by Hail is open that names the issue. Without webhooks the first look can take a few minutes.
+
+### Stop at once
+
 **To stop Hail at once,** set the repository to `mode: shadow` (no more writes) or `mode: off` (no more work) and save the file. No restart is needed: the worker reads the file before every job and every write, and ends a running agent within about 10 seconds. The file has to stay valid. `sudo systemctl stop hail-worker@agent` is not the fast way, because it waits for the running job. Use the operation mapping in [GitHub](forges/github.md); do not grant permissions not required by the configured operation.
 
 ## 15. Daily use

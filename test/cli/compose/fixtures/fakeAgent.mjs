@@ -9,6 +9,7 @@
 // Modes: `review` answers with one finding; `pass` with none; `judge` with one until the widget is closed;
 // `relent` with one the first time and none after it; `decline` leaves F1 as it is, by the description's `Spec:` line; `fix` closes the widget in a
 // commit and says so, with another value each round; `fix-tested` also adds a test that it names;
+// `plan` plans the widget; `build` writes it, still open, with a test;
 // `fix-script` also edits what the test command runs; `exhausted` reports a used-up
 // allowance; `settle` keeps both sides of a conflict in `src/gadget.ts`; `leave` leaves it to a person; `hang` prints nothing until it is killed.
 import { execFileSync } from "node:child_process";
@@ -33,7 +34,39 @@ appendFileSync(record, `${JSON.stringify(seen)}\n`);
 if (content !== undefined) writeFileSync(watched, readFileSync(content));
 else while (watched !== undefined && !existsSync(watched)) await sleep(50);
 
-if (mode === "hang") {
+if (mode === "plan") {
+  answer({
+    change: "Give the widget its value, with a test.",
+    files: [file, "test/widget.test.mjs"],
+    test: { file: "test/widget.test.mjs", name: "has a value" },
+    estimatedLines: 8,
+    parts: [],
+    premise: "still-true",
+    evidence: [],
+    concerns: [],
+  });
+} else if (mode === "build") {
+  const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
+  const test = "test/widget.test.mjs";
+  mkdirSync("src", { recursive: true });
+  mkdirSync("test", { recursive: true });
+  writeFileSync(file, "const widget = 1;\n");
+  writeFileSync(
+    test,
+    'import assert from "node:assert/strict";\nimport { readFileSync } from "node:fs";\n' +
+      `import { test } from "node:test";\ntest("has a value", () => {\n` +
+      `  assert.match(readFileSync("${file}", "utf8"), /= \\d/u);\n});\n`,
+  );
+  git("add", "--all");
+  git("commit", "--quiet", "-m", "give the widget its value");
+  answer({
+    outcome: "built",
+    completion: "full",
+    summary: "The widget has a value.",
+    tests: [{ file: test, name: "has a value", needsAddedModule: false }],
+    leftOut: [],
+  });
+} else if (mode === "hang") {
   // A child that never answers: something must keep its event loop alive.
   createServer().listen(0, "127.0.0.1");
 } else if (mode === "exhausted") {
