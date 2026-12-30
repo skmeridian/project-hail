@@ -25,6 +25,8 @@ export type IssueStatusState = (typeof ISSUE_STATUS_STATES)[number];
 export interface IssueFacts {
   /** The code host by its name in the configuration. */
   readonly forge: string;
+  /** Immutable repository id, used only to read this issue's work history. */
+  readonly repoId: string;
   readonly repo: string;
   readonly issue: number;
   readonly state: BuildItemState;

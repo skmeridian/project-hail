@@ -37,6 +37,7 @@ const prFacts = {
 } as const;
 const issueFacts = {
   forge: "github",
+  repoId: "4711",
   repo: "octo-org/widgets",
   issue: 13,
   hasBuildResult: false,
@@ -76,6 +77,8 @@ function list(): StatusList {
     issues: [issue],
     issueTotal: 8,
     issueCounts: new Map([[issue.status.state, 8]]),
+    work: new Map(),
+    health: null,
   };
 }
 
@@ -157,10 +160,24 @@ describe("status snapshot", () => {
     }
   });
 
+  it("tells how Hail is doing with nothing beside the known fields", () => {
+    const pause = { program: "codex", reason: "allowance", until: now, scopeId: "marked" } as const;
+    const due = { job: "run.merge", since: now, repo: "marked" } as const;
+    const health = { pauses: [pause], mergingStopped: true, oldestDue: due, actor: "marked" };
+    const result = snapshotOf({ ...list(), health }, { everySeconds: 30 });
+    assert.deepEqual(result.health, {
+      pauses: [{ program: "codex", reason: "allowance", until: now }],
+      mergingStopped: true,
+      oldestDue: { job: "run.merge", since: now },
+    });
+    assert.equal(snapshotOf(list(), { everySeconds: 30 }).health, null);
+  });
+
   it("has an explicit stable key set and caps entries while keeping true totals", () => {
     const snapshot = snapshotOf(list(), { everySeconds: 30, most: 0 });
     assert.deepEqual(Object.keys(snapshot).sort(), [
       "everySeconds",
+      "health",
       "issues",
       "pullRequests",
       "readAt",
@@ -192,6 +209,8 @@ describe("status snapshot", () => {
       "pullRequest",
       "repository",
       "reviews",
+      "runs",
+      "usage",
       "shadow",
       "since",
       "waitsFor",
@@ -200,6 +219,7 @@ describe("status snapshot", () => {
       "next",
     ];
     assert.deepEqual(Object.keys(one.pullRequests.entries[0] ?? {}).sort(), [...keys].sort());
+    assert.deepEqual(Object.keys(one.issues.entries[0] ?? {}).sort(), [...keys].sort());
   });
 
   it("keeps state, actor, cause and command facts field by field for each CLI state", () => {
@@ -267,6 +287,50 @@ describe("status snapshot", () => {
     const result = snapshotOf({ ...source, entries: [tainted] }, { everySeconds: 30 });
     assert.equal(JSON.stringify(result).includes(mark), false);
     assert.equal(statusPage(result, { now }).includes(mark), false);
+  });
+
+  it("lets only narrow model and effort text through and keeps bounded usage summaries", () => {
+    const mark = "marked agent sign-in budget name";
+    const first = list().entries[0];
+    assert.ok(first);
+    const work = new Map([
+      [
+        first.facts.threadKey,
+        {
+          runs: [
+            {
+              job: "other" as const,
+              model: mark,
+              effort: mark,
+              startedAt: now,
+              endedAt: null,
+              ended: "unknown" as const,
+              tokens: null,
+              costUsd: null,
+            },
+          ],
+          runCount: 14,
+          tokens: 900,
+          costUsd: 1.25,
+          unpriced: 2,
+        },
+      ],
+    ]);
+    const result = snapshotOf({ ...list(), work }, { everySeconds: 30 });
+    const entry = result.pullRequests.entries[0];
+    assert.ok(entry);
+    assert.deepEqual(entry.runs[0], {
+      job: "other",
+      model: null,
+      effort: null,
+      startedAt: now,
+      endedAt: null,
+      ended: "unknown",
+      tokens: null,
+      costUsd: null,
+    });
+    assert.deepEqual(entry.usage, { runs: 14, tokens: 900, costUsd: 1.25, unpriced: 2 });
+    assert.equal(JSON.stringify(result).includes(mark), false);
   });
 
   it("holds no name of a budget and no strange command", () => {

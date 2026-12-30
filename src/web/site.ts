@@ -4,9 +4,13 @@ import { html } from "../util/html.js";
 import { receive } from "./receive.js";
 import { STATUS_PAGE_CSP } from "./statusPageStyle.js";
 import { statusPage } from "./statusPage.js";
+import { itemPage } from "./itemPage.js";
+import { healthPage } from "./healthPage.js";
+import { copyPage } from "./copyPage.js";
+import { statusText } from "./statusText.js";
 import { MAX_BYTES, parseEnvelope } from "./wire.js";
 import type { Envelope } from "./wire.js";
-import type { StatusSnapshot } from "../core/statusSnapshot.js";
+import type { SnapshotEntry, StatusSnapshot } from "../core/statusSnapshot.js";
 
 const SIGNIN_COOKIE = "__Host-hail-signin";
 const SESSION_COOKIE = "__Host-hail";
@@ -22,12 +26,19 @@ export interface Stored {
   readonly arrivedAt: Date;
 }
 
+interface Shown {
+  readonly envelope: Envelope;
+  readonly arrivedAt?: Date;
+}
+
 export interface SiteSettings {
   readonly origin?: string;
   readonly pushSecrets?: readonly string[];
   readonly sessionSecret?: string;
   readonly githubClientId?: string;
   readonly githubClientSecret?: string;
+  /** The site runs on the computer of Hail, so `http://localhost:<port>` is an origin too. */
+  readonly local?: boolean;
 }
 
 export interface SiteRequest {
@@ -46,9 +57,12 @@ export interface SiteResponse {
 export interface SitePorts {
   readonly settings: SiteSettings;
   readonly now: () => Date;
-  readonly transact: <T>(
+  /** Where reports are kept that arrive from elsewhere. Absent: the site takes none, and `read` answers. */
+  readonly transact?: <T>(
     decide: (stored: Stored | null) => { readonly next?: Stored; readonly result: T },
   ) => Promise<T>;
+  /** The status as it is now, for a site next to the database. */
+  readonly read?: () => Promise<Envelope>;
   readonly consumeSignin: (state: string, expiresAt: number) => Promise<boolean>;
   readonly viewFor: (envelope: Envelope, accountId: string) => Promise<StatusSnapshot | null>;
   readonly fetch: (
@@ -118,11 +132,13 @@ function clearCookie(name: string): string {
   return cookie(name, "", 0);
 }
 
-function validOrigin(origin: string | undefined): URL | null {
+/** `http` only for this computer itself: there nobody is in between. */
+function validOrigin({ origin, local }: SiteSettings): URL | null {
   if (origin === undefined) return null;
   try {
     const url = new URL(origin);
-    return url.protocol === "https:" && url.origin === origin ? url : null;
+    const here = local === true && url.protocol === "http:" && url.hostname === "localhost";
+    return (url.protocol === "https:" || here) && url.origin === origin ? url : null;
   } catch {
     return null;
   }
@@ -134,7 +150,7 @@ function missing(settings: SiteSettings, route: string): string[] {
     if (!(settings.pushSecrets?.some((item) => item.length >= 32) ?? false))
       names.push("HAIL_WEBSITE_PUSH_SECRET");
   } else {
-    if (validOrigin(settings.origin) === null) names.push("HAIL_WEBSITE_ORIGIN");
+    if (validOrigin(settings) === null) names.push("HAIL_WEBSITE_ORIGIN");
     // Whoever sends reports must not be able to sign a session as well.
     const { sessionSecret = "", pushSecrets = [] } = settings;
     if (sessionSecret.length < 32 || pushSecrets.includes(sessionSecret))
@@ -183,11 +199,49 @@ function issueSession(account: string, secret: string, now: Date): string {
   return `${fields}.${mac(secret, "hail-session-v1", fields)}`;
 }
 
+/** What an address of one issue or pull request names, in the view of the account only. */
+function entryOf(snapshot: StatusSnapshot, query: URLSearchParams): SnapshotEntry | undefined {
+  if ([...query.keys()].sort().join() !== "kind,number,repo") return undefined;
+  const { pullRequests, issues } = snapshot;
+  return [...pullRequests.entries, ...issues.entries].find(
+    ({ repository, kind, number }) =>
+      repository === query.get("repo") &&
+      kind === query.get("kind") &&
+      String(number) === query.get("number"),
+  );
+}
+
 /** The HTTP-independent site. Platform objects are mapped by the deploy adapter. */
 export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<SiteResponse> {
+  const { transact } = ports;
+  /** The status to show. Null: no report, or it is too old. */
+  const present = async (now: Date): Promise<Shown | null> => {
+    if (ports.read !== undefined) return { envelope: await ports.read() };
+    if (transact === undefined) return null;
+    const stored = await transact((value) => ({
+      result:
+        value !== null && now.getTime() - value.arrivedAt.getTime() < RETAIN_MS ? value : null,
+    }));
+    const parsed = stored === null ? null : parseEnvelope(stored.raw);
+    return stored !== null && parsed?.ok === true
+      ? { envelope: parsed.envelope, arrivedAt: stored.arrivedAt }
+      : null;
+  };
   return async (request) => {
     const { method, path } = request;
-    if (!["/snapshot", "/", "/sign-in", "/callback", "/sign-out"].includes(path))
+    if (path === "/snapshot" && transact === undefined) return response(404);
+    if (
+      ![
+        "/snapshot",
+        "/",
+        "/item",
+        "/copy",
+        "/health",
+        "/sign-in",
+        "/callback",
+        "/sign-out",
+      ].includes(path)
+    )
       return response(404);
     const expected = path === "/snapshot" ? "PUT" : path === "/sign-out" ? "POST" : "GET";
     if (method !== expected && !(method === "HEAD" && expected === "GET"))
@@ -201,13 +255,13 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
       );
     const secret = ports.settings.sessionSecret ?? "";
     const now = ports.now();
-    if (path === "/snapshot") {
+    if (path === "/snapshot" && transact !== undefined) {
       const raw = request.body ?? new Uint8Array();
       if (raw.byteLength > MAX_BYTES) {
         ports.log("site.report.refused", { status: 413 });
         return response(413);
       }
-      const result = await ports.transact((stored) => {
+      const result = await transact((stored) => {
         const fresh =
           stored !== null && now.getTime() - stored.arrivedAt.getTime() < RETAIN_MS ? stored : null;
         const verdict = receive({
@@ -345,20 +399,16 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
       return response(200, page('<p><a href="/sign-in">Sign in with GitHub</a></p>'), {
         "content-type": "text/html; charset=utf-8",
       });
-    const stored = await ports.transact((value) => ({
-      result:
-        value !== null && now.getTime() - value.arrivedAt.getTime() < RETAIN_MS ? value : null,
-    }));
-    if (stored === null)
-      return response(200, page("<p>No report has arrived.</p>"), {
-        "content-type": "text/html; charset=utf-8",
-      });
-    const parsed = parseEnvelope(stored.raw);
-    if (!parsed.ok)
-      return response(200, page("<p>No report has arrived.</p>"), {
-        "content-type": "text/html; charset=utf-8",
-      });
-    const snapshot = await ports.viewFor(parsed.envelope, account);
+    let shown: Shown | null;
+    try {
+      shown = await present(now);
+    } catch {
+      ports.log("site.read.failed");
+      return response(503, page("<p>The status could not be read.</p>"), HTML);
+    }
+    if (shown === null) return response(200, page("<p>No report has arrived.</p>"), HTML);
+    const { envelope, arrivedAt } = shown;
+    const snapshot = await ports.viewFor(envelope, account);
     if (snapshot === null)
       return response(403, page(` <p>This account has no view.</p><p>Account: ${account}</p>`), {
         "content-type": "text/html; charset=utf-8",
@@ -366,12 +416,30 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
     const footer = html`<form method="post" action="/sign-out">
       <button type="submit">Sign out</button>
     </form>`;
-    // It only narrows the view that was chosen for the account.
-    const repo = new URLSearchParams(request.headers["query"] ?? "").get("repo");
-    const body = statusPage(snapshot, {
-      ...{ now, arrivedAt: stored.arrivedAt, footer },
-      ...(repo === null ? {} : { repo }),
-    });
+    const options = { now, footer, ...(arrivedAt === undefined ? {} : { arrivedAt }) };
+    const query = new URLSearchParams(request.headers["query"] ?? "");
+    let body: string;
+    if (path === "/copy") {
+      const about = [...query.keys()].length === 0 ? undefined : entryOf(snapshot, query);
+      if (about === undefined && [...query.keys()].length > 0)
+        return response(404, page("<p>Not found.</p>"), HTML);
+      const given = { now, ...(arrivedAt === undefined ? {} : { arrivedAt }) };
+      body = copyPage(
+        statusText(snapshot, { ...given, ...(about === undefined ? {} : { about }) }),
+        footer,
+      );
+    } else if (path === "/item") {
+      const entry = entryOf(snapshot, query);
+      // The same answer for what is not there and for what this account may not see.
+      if (entry === undefined) return response(404, page("<p>Not found.</p>"), HTML);
+      body = itemPage(snapshot, entry, options);
+    } else if (path === "/health") {
+      body = healthPage(snapshot, options);
+    } else {
+      // It only narrows the view that was chosen for the account.
+      const repo = query.get("repo");
+      body = statusPage(snapshot, { ...options, ...(repo === null ? {} : { repo }) });
+    }
     return response(200, body, {
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": STATUS_PAGE_CSP.replace(

@@ -889,7 +889,20 @@ Agent,Bash,BashOutput,Edit,Glob,Grep,KillShell,MultiEdit,NotebookEdit,Read,Skill
 
 CREATE OR REPLACE VIEW hail_read.agent_run AS
   SELECT job_id, thread_key, started_at, last_activity_at, finished_at,
-         hail_read.tool(tool) AS tool, tool_since, idle_limit_ms FROM agent_run;
+         hail_read.tool(tool) AS tool, tool_since, idle_limit_ms,
+         md5(id) AS id, state, CASE WHEN failure IS NOT NULL THEN 'yes' END AS failure,
+         CASE WHEN effort ~ '^[A-Za-z0-9.:/_-]{1,64}$' THEN effort END AS effort
+    FROM agent_run;
+
+-- What each run used. Of the names only the model, and only when it looks like one.
+-- The id of a run is a fingerprint in both views: enough to join them.
+CREATE OR REPLACE VIEW hail_read.usage_ledger AS
+  SELECT md5(run_id) AS run_id, thread_key,
+         CASE WHEN role IN ('plan', 'build', 'review', 'fix', 'resolve', 'external', 'external-reviewer')
+              THEN role ELSE 'other' END AS role,
+         CASE WHEN model ~ '^[A-Za-z0-9.:/_-]{1,64}$' THEN model END AS model,
+         state, input_tokens, output_tokens, cost_usd, estimated, started_at
+    FROM usage_ledger;
 
 -- The issues that Hail plans and builds: numbers, times and codes. Not the
 -- plan, the parts' texts, the branch, or who asked, answered or ordered.
@@ -953,6 +966,18 @@ CREATE OR REPLACE VIEW hail_read.verdict AS
 CREATE OR REPLACE VIEW hail_read.poll_cursor AS
   SELECT repo_key, updated_at, jsonb_build_object('prs', hail_read.polled(cursor->'prs')) AS cursor
     FROM poll_cursor;
+
+-- The pauses of agents and of everything: which one only as a hash, why only in
+-- the four words that Hail stores by itself.
+CREATE OR REPLACE VIEW hail_read.breaker AS
+  SELECT scope, md5(scope_id) AS scope_id,
+         CASE WHEN reason IN ('usage-exhausted', 'budget', 'auth', 'outdated') THEN reason ELSE 'other' END AS reason,
+         opened_at, until
+    FROM breaker WHERE scope IN ('runner', 'global');
+
+-- One key only: whether merging is stopped.
+CREATE OR REPLACE VIEW hail_read.runtime_config AS
+  SELECT key, to_jsonb(value <> 'false'::jsonb) AS value FROM runtime_config WHERE key = 'merge.kill_switch';
 
 REVOKE ALL ON SCHEMA hail_read FROM PUBLIC;
 REVOKE ALL ON ALL TABLES IN SCHEMA hail_read FROM PUBLIC;

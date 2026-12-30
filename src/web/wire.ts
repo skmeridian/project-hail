@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ISSUE_STATUS_STATES } from "../core/issueStatus.js";
 import type { SnapshotEntry, StatusSnapshot } from "../core/statusSnapshot.js";
 import { STATUS_STATES } from "../core/status.js";
+import { DUE_JOBS, MOST_PAUSES, PAUSED_PROGRAMS, PAUSE_REASONS } from "../core/statusHealth.js";
 import { safeCode } from "../core/statusReasons.js";
 import { isValidRepoSlug } from "../util/threadKey.js";
 
@@ -31,6 +32,51 @@ const plainText = z
   .string()
   .max(400)
   .regex(/^[^\p{Cc}\p{Cf}]*$/u);
+const narrowText = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9.:/_-]*$/u);
+const workRun = z
+  .object({
+    job: z.enum(["plan", "build", "review", "fix", "resolve", "external", "other"]),
+    model: narrowText.nullable(),
+    effort: narrowText.nullable(),
+    startedAt: isoDate,
+    endedAt: isoDate.nullable(),
+    ended: z.enum(["running", "done", "failed", "unknown"]),
+    tokens: nonnegative.nullable(),
+    costUsd: z.number().finite().min(0).max(1_000_000_000).nullable(),
+  })
+  .strict()
+  .readonly();
+const healthSchema = z
+  .object({
+    pauses: z
+      .array(
+        z
+          .object({
+            program: z.enum(PAUSED_PROGRAMS),
+            reason: z.enum(PAUSE_REASONS),
+            until: isoDate.nullable(),
+          })
+          .strict()
+          .readonly(),
+      )
+      .max(MOST_PAUSES)
+      .readonly(),
+    mergingStopped: z.boolean(),
+    oldestDue: z
+      .object({
+        job: z.enum(DUE_JOBS),
+        since: isoDate,
+      })
+      .strict()
+      .readonly()
+      .nullable(),
+  })
+  .strict()
+  .readonly();
 const repository = plainText.refine(isValidRepoSlug);
 const entrySchema = z
   .object({
@@ -73,6 +119,16 @@ const entrySchema = z
           .readonly(),
       )
       .max(20)
+      .readonly(),
+    runs: z.array(workRun).max(10).readonly(),
+    usage: z
+      .object({
+        runs: nonnegative,
+        tokens: nonnegative,
+        costUsd: z.number().finite().min(0).max(1_000_000_000).nullable(),
+        unpriced: nonnegative,
+      })
+      .strict()
       .readonly(),
   })
   .strict()
@@ -128,6 +184,8 @@ const snapshotSchema = z
       .readonly(),
     pullRequests: listing(STATUS_STATES),
     issues: listing(ISSUE_STATUS_STATES),
+    /** Absent in the report of an older Hail. */
+    health: healthSchema.nullable().default(null),
   })
   .strict()
   .readonly();
@@ -193,9 +251,20 @@ export function encodeEnvelope(envelope: Envelope): string {
  * The envelope with as many entries as fit. The last try has none: the state
  * of the worker and the counts still arrive, and the page says what is missing.
  */
-export function fitEnvelope(make: (most: number) => Envelope): string {
-  for (const most of [50, 25, 10, 5, 0]) {
-    const raw = JSON.stringify(make(most));
+export function fitEnvelope(make: (most: number, runMost?: number) => Envelope): string {
+  for (const [most, runMost] of [
+    [50, 10],
+    [50, 3],
+    [50, 0],
+    [25, 10],
+    [25, 3],
+    [25, 0],
+    [10, 3],
+    [10, 0],
+    [5, 0],
+    [0, 0],
+  ] as const) {
+    const raw = JSON.stringify(make(most, runMost));
     if (fits(raw)) return raw;
   }
   throw new RangeError("Envelope exceeds 256 KiB at the smallest snapshot size");

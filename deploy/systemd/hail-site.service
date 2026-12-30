@@ -1,0 +1,30 @@
+# The status site on the computer that runs Hail. Never installed on a host.
+[Unit]
+Description=Project Hail local status site
+Documentation=https://github.com/skmeridian/project-hail/blob/main/docs/deployment.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hail
+Group=hail
+EnvironmentFile=/etc/hail/site.env
+Environment=HAIL_CONFIG_FILE=/etc/hail/hail.config.yaml
+ExecStart=/usr/local/bin/hail site
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

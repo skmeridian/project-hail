@@ -398,10 +398,13 @@ The restart waits for the running job, up to 130 minutes.
 
 Install the backup script and units. Its dump contains database state, but not the App key, environment file, configuration, or agent sign-ins. Keep those separately in protected storage.
 
+The watcher runs on this computer, so it cannot tell you that the computer is off. The status website can: it [writes a mail when reports stop](../deploy/cloudflare/README.md#a-mail-when-reports-stop). That has never been run at Cloudflare.
+
+To see the status in a browser on this computer, follow [The site on the computer that runs Hail](deployment.md#the-site-on-the-computer-that-runs-hail).
+
 ### Not there yet
 
 - A second encrypted copy of the backup elsewhere is not built.
-- A down notice delivered from outside the machine is not built.
 
 ```sh
 sudo install -d -o hail -g hail -m 0700 /var/backups/hail

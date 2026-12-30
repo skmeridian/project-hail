@@ -4,6 +4,8 @@
   "compatibility_date": "2026-12-29",
   "compatibility_flags": ["nodejs_compat"],
   "preview_urls": false,
+  // For the mail when reports stop. The upload fails before the account has a sending domain.
+  // "send_email": [{ "name": "HAIL_ALERT_MAIL", "destination_address": "verified-recipient@example.com" }],
   // The address of the sign-in answer holds a code, so the platform must not log addresses.
   "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
   "durable_objects": {

@@ -15,6 +15,7 @@ const snapshot: StatusSnapshot = {
   worker: { state: "unknown", lastSign: null },
   pullRequests: { total: 0, shown: 0, counts: {}, entries: [] },
   issues: { total: 0, shown: 0, counts: {}, entries: [] },
+  health: null,
 };
 const envelope: Envelope = {
   schema: 1,

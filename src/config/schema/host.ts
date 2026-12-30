@@ -3,7 +3,23 @@ import { count, duration, positiveInt, size, text } from "./primitives.js";
 import { tryParseDuration } from "../../util/duration.js";
 import { isValidRepoSlug } from "../../util/threadKey.js";
 
-/** Optional destination and account-specific views for an external status page. */
+const websiteReaders = z
+  .array(
+    z.strictObject({
+      accounts: z
+        .array(z.string().regex(/^\d{1,20}$/u, "must be an account id of at most 20 digits"))
+        .min(1)
+        .max(200),
+      repos: z.union([
+        z.literal("all"),
+        z.array(z.string().refine(isValidRepoSlug, "must be a repository as under repos")).min(1),
+      ]),
+    }),
+  )
+  .min(1)
+  .max(100);
+
+/** Optional destinations and account-specific views for the status site. */
 export const website = z.strictObject({
   push: z
     .strictObject({
@@ -30,26 +46,28 @@ export const website = z.strictObject({
           return ms !== null && ms % 1000 === 0 && ms >= 2 * 60_000 && ms <= 30 * 60_000;
         }, "must be from 2m to 30m in whole seconds")
         .default("2m"),
-      readers: z
-        .array(
-          z.strictObject({
-            accounts: z
-              .array(
-                // The status page knows accounts by number only.
-                z.string().regex(/^\d{1,20}$/u, "must be an account id of at most 20 digits"),
-              )
-              .min(1)
-              .max(200),
-            repos: z.union([
-              z.literal("all"),
-              z
-                .array(z.string().refine(isValidRepoSlug, "must be a repository as under repos"))
-                .min(1),
-            ]),
-          }),
-        )
-        .min(1)
-        .max(100),
+      readers: websiteReaders,
+    })
+    .optional(),
+  local: z
+    .strictObject({
+      origin: z.string().refine((value) => {
+        try {
+          const url = new URL(value);
+          return (
+            url.origin === value &&
+            url.username === "" &&
+            url.password === "" &&
+            url.search === "" &&
+            url.hash === "" &&
+            (url.protocol === "https:" ||
+              (url.protocol === "http:" && url.hostname === "localhost" && url.port !== ""))
+          );
+        } catch {
+          return false;
+        }
+      }, "must be an HTTPS origin or http://localhost:<port>"),
+      readers: websiteReaders,
     })
     .optional(),
 });

@@ -18,6 +18,7 @@ const entry = (over: Partial<IssueFacts>) => {
   const facts: IssueFacts = {
     ...{
       forge: "main",
+      repoId: "4711",
       repo: "octo-org/widgets",
       issue: 12,
       state: "question",

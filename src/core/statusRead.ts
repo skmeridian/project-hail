@@ -3,6 +3,10 @@ import { HOUSEKEEPING, STATUS_STATES, statusOf } from "./status.js";
 import type { CommandWords, Status, StatusFacts, StatusState } from "./status.js";
 import { PRESENCE_ALIVE_MS } from "./workerPresence.js";
 import { readIssueStatuses } from "./issueStatusRead.js";
+import { readWorkRuns } from "./workRuns.js";
+import type { StatusHealth } from "./statusHealth.js";
+import type { WorkUsage } from "./workRuns.js";
+import { formatIssueThreadKey } from "../util/threadKey.js";
 import type { IssueStatusEntry, SeenRepos } from "./issueStatusRead.js";
 import type { IssueCommandWords, IssueStatusState } from "./issueStatus.js";
 
@@ -73,6 +77,10 @@ export interface StatusList {
   /** All that match, also those over `MAX_ISSUE_READ`. */
   readonly issueTotal: number;
   readonly issueCounts: ReadonlyMap<IssueStatusState, number>;
+  /** By thread key: what was run for each entry. */
+  readonly work: ReadonlyMap<string, WorkUsage>;
+  /** Null: nobody asked. */
+  readonly health: StatusHealth | null;
 }
 
 /** The most pull requests one answer reads. */
@@ -237,6 +245,7 @@ interface Found {
   readonly issues: readonly IssueStatusEntry[];
   readonly issueTotal: number;
   readonly workers: WorkersSeen;
+  readonly work: ReadonlyMap<string, WorkUsage>;
 }
 
 type CommandWordsOf = (repo: string) => CommandWords | null;
@@ -253,7 +262,7 @@ async function find(
   filter: StatusFilter,
   effects: StatusEffects,
   issueWordsOf: IssueWordsOf,
-): Promise<Found> {
+): Promise<Omit<Found, "work">> {
   const clock = await tx.query<{ at: Date }>("SELECT now() AS at");
   const read = await tx.query<{ total: number; facts: string }>(READ, [
     ...[keysOf(filter.repos), filter.threadKey ?? null],
@@ -305,19 +314,30 @@ export async function readStatuses(
   effects: StatusEffects,
   wordsOf: CommandWordsOf = () => null,
   issueWordsOf: IssueWordsOf = () => null,
+  healthOf?: (tx: Queryable) => Promise<StatusHealth>,
 ): Promise<StatusList[]> {
   const found = await db.transaction(async (tx) => {
     // The first statement of the transaction, as Postgres asks for.
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const all: Found[] = [];
-    for (const filter of filters) all.push(await find(tx, filter, effects, issueWordsOf));
-    return all;
+    for (const filter of filters) {
+      const one = await find(tx, filter, effects, issueWordsOf);
+      const keys = [
+        ...one.rows.map((row) => (JSON.parse(row.facts) as { threadKey: string }).threadKey),
+        ...one.issues.map(({ facts }) =>
+          formatIssueThreadKey(facts.forge, facts.repoId, facts.issue),
+        ),
+      ];
+      all.push({ ...one, work: await readWorkRuns(tx, [...new Set(keys)]) });
+    }
+    const health = healthOf === undefined ? null : await healthOf(tx);
+    return all.map((one) => ({ ...one, health }));
   });
   return found.map((one) => judged(one, wordsOf));
 }
 
 function judged(
-  { rows, readAt, workers, issues, issueTotal }: Found,
+  { rows, readAt, workers, issues, issueTotal, work, health }: Found & Pick<StatusList, "health">,
   wordsOf: CommandWordsOf,
 ): StatusList {
   const workerRunning = workers.lastSign === null ? null : workers.running > 0;
@@ -336,5 +356,16 @@ function judged(
   for (const { status } of issues)
     issueCounts.set(status.state, (issueCounts.get(status.state) ?? 0) + 1);
   const total = rows[0]?.total ?? 0;
-  return { readAt, entries, total, counts, workers, issues, issueTotal, issueCounts };
+  return {
+    readAt,
+    entries,
+    total,
+    counts,
+    workers,
+    issues,
+    issueTotal,
+    issueCounts,
+    work,
+    health,
+  };
 }

@@ -28,6 +28,8 @@ const entry: SnapshotEntry = {
   parent: null,
   part: null,
   parts: [],
+  runs: [],
+  usage: { runs: 0, tokens: 0, costUsd: null, unpriced: 0 },
 };
 const snapshot: StatusSnapshot = {
   schema: 1,
@@ -36,6 +38,7 @@ const snapshot: StatusSnapshot = {
   worker: { state: "running", lastSign: AT },
   pullRequests: { total: 1, shown: 1, counts: { "needs-you": 1 }, entries: [entry] },
   issues: { total: 0, shown: 0, counts: {}, entries: [] },
+  health: null,
 };
 const envelope = {
   schema: 1 as const,
@@ -70,6 +73,28 @@ describe("status wire envelope", () => {
       })),
     }));
     assert.equal(parseEnvelope(sized).ok, true);
+  });
+
+  it("accepts reports without health from an older sender and validates the health shape", () => {
+    const older = Object.fromEntries(Object.entries(snapshot).filter(([key]) => key !== "health"));
+    const oldReport = parse({ ...envelope, views: [{ readers: ["123"], snapshot: older }] });
+    assert.ok(oldReport.ok);
+    if (oldReport.ok) assert.equal(oldReport.envelope.views[0]?.snapshot.health, null);
+    assert.equal(
+      parse({
+        ...envelope,
+        views: [
+          {
+            readers: ["123"],
+            snapshot: {
+              ...snapshot,
+              health: { pauses: [], mergingStopped: false, oldestDue: null, extra: true },
+            },
+          },
+        ],
+      }).ok,
+      false,
+    );
   });
 
   it("accepts snapshots containing every pull request and issue state", () => {
@@ -135,16 +160,66 @@ describe("status wire envelope", () => {
   });
 
   it("sends no entries rather than nothing when many views do not fit", () => {
+    const pauses = Array.from({ length: 20 }, (_, index) => ({
+      program: "other" as const,
+      reason: "other" as const,
+      until: new Date(AT.getTime() + index * 1000),
+    }));
     const views = (most: number) =>
       Array.from({ length: 100 }, (_, index) => {
         const entries = Array.from({ length: most }, () => ({ ...entry, cause: "x".repeat(400) }));
         const pullRequests = { ...snapshot.pullRequests, total: 50, shown: most, entries };
-        return { readers: [String(index)], snapshot: { ...snapshot, pullRequests } };
+        return {
+          readers: [String(index)],
+          snapshot: {
+            ...snapshot,
+            health: { pauses, mergingStopped: true, oldestDue: null },
+            pullRequests,
+          },
+        };
       });
-    const parsed = parseEnvelope(fitEnvelope((most) => ({ ...envelope, views: views(most) })));
+    const raw = fitEnvelope((most) => ({ ...envelope, views: views(most) }));
+    assert.ok(Buffer.byteLength(raw, "utf8") <= 256 * 1024);
+    const parsed = parseEnvelope(raw);
     assert.ok(parsed.ok);
     assert.equal(parsed.envelope.views[0]?.snapshot.pullRequests.shown, 0);
     assert.equal(parsed.envelope.views[0]?.snapshot.pullRequests.total, 50);
+    assert.equal(parsed.envelope.views[0]?.snapshot.health?.pauses.length, 20);
+  });
+
+  it("reduces per-entry run history before reducing entries", () => {
+    const attempts: number[] = [];
+    const raw = fitEnvelope((most, runMost = 10) => {
+      attempts.push(runMost);
+      const runs = Array.from({ length: runMost }, () => ({
+        job: "review" as const,
+        model: "model",
+        effort: null,
+        startedAt: AT,
+        endedAt: null,
+        ended: "running" as const,
+        tokens: null,
+        costUsd: null,
+      }));
+      const entries = Array.from({ length: most }, (_, index) => ({
+        ...entry,
+        number: index + 1,
+        runs,
+        cause: "x".repeat(400),
+      }));
+      return {
+        ...envelope,
+        views: Array.from({ length: 8 }, (_, index) => ({
+          readers: [String(index)],
+          snapshot: {
+            ...snapshot,
+            pullRequests: { ...snapshot.pullRequests, total: most, shown: most, entries },
+          },
+        })),
+      };
+    });
+    assert.ok(parseEnvelope(raw).ok);
+    assert.deepEqual(attempts.slice(0, 3), [10, 3, 0]);
   });
 
   it("rejects unknown keys at each object level", () => {
@@ -317,6 +392,35 @@ describe("status wire envelope", () => {
         parts: Array.from({ length: 21 }, () => ({ number: 1, issue: null, done: false })),
       }),
       changedEntry({ parts: [{ number: 0, issue: null, done: false }] }),
+      changedEntry({
+        runs: [
+          {
+            job: "review",
+            model: "bad model",
+            effort: null,
+            startedAt: AT,
+            endedAt: null,
+            ended: "done",
+            tokens: 1,
+            costUsd: 0,
+          },
+        ],
+      }),
+      changedEntry({
+        runs: [
+          {
+            job: "review",
+            model: "",
+            effort: null,
+            startedAt: AT,
+            endedAt: null,
+            ended: "unknown",
+            tokens: null,
+            costUsd: null,
+          },
+        ],
+      }),
+      changedEntry({ usage: { runs: 0, tokens: 0, costUsd: 0, unpriced: 0, extra: true } }),
       {
         ...envelope,
         views: [
