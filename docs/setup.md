@@ -595,9 +595,9 @@ The restore is good when both databases report the same table counts and last mi
 
 ### A second copy in Azure (optional)
 
-The second copy protects against loss of this computer and its backup disk. It does not protect against losing the Azure account. Use a storage account for Hail backups only, a private container named `nightly`, and an app registration with a certificate. Give the app a custom role scoped to that container. Its only data action must be `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action`. Add a lifecycle rule that deletes blobs after 14 days and enable soft delete. Hail can then upload a copy, but cannot read, list, change or delete one.
+The second copy protects against loss of this computer and its backup disk. It does not protect against losing the Azure account. Use a storage account for Hail backups only, a private container named `nightly`, and an app registration with a certificate. Make a custom role whose only data action is `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action`. Azure wants such a role made for a resource group or a subscription; then assign it to the app at the container only. Add a lifecycle rule that deletes blobs after 14 days, and enable soft delete, for example for 7 days. The two add up: a person can still recover a copy for 21 days. Hail can then upload a copy, but cannot read, list, change or delete one.
 
-On another computer with OpenSSL 3, make the sealing pair. The command asks for a passphrase and protects the private key with it. Keep the private key in two separate places, and the passphrase apart from both. Without them nobody can open a copy:
+On another computer with OpenSSL 3, make the sealing pair. The command asks for a passphrase and protects the private key with it. Keep the private key in two separate places, and the passphrase apart from both. Without them nobody can open a copy. In Git Bash on Windows, first run `export MSYS_NO_PATHCONV=1`, or it turns the name at the end into a path:
 
 ```sh
 openssl req -x509 -newkey rsa:3072 -keyout backup-seal-key.pem -out backup-seal.pem -days 3650 -sha256 -subj /CN=hail-backup-seal
@@ -644,7 +644,7 @@ openssl cms -decrypt -binary -inform DER -in nightly.dump.cms -inkey backup-seal
 pg_restore --list nightly.dump
 ```
 
-The first command must print `opened`; without that word do not use the file, because the copy was changed or cut off. Try this once with a real copy before you rely on it, and delete the opened file afterwards. Each year, make the sign-in certificate again with the same commands and upload it; doctor warns when 30 days remain. All of this has been run only against an invented server, never against Azure.
+The first command must print `opened`; without that word do not use the file, because the copy was changed or cut off. Try this once with a real copy before you rely on it, and delete the opened file afterwards. Each year, make the sign-in certificate again with the same commands; doctor warns when 30 days remain. The new key replaces the old one at once and copies fail until Azure knows it, so upload the new certificate straight away, start `hail-backup.service` and look for `ok` in doctor. All of this has been run only against an invented server, never against Azure.
 
 ## 13. First pull request in shadow
 

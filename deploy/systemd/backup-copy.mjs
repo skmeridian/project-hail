@@ -219,7 +219,9 @@ export async function applyCopy(plan, io) {
   } catch {
     return fail("files");
   }
-  const dumps = names.filter((name) => DUMP.test(name)).sort();
+  // A dump named for a later time comes from a clock that was wrong; it must not hide newer ones.
+  const stamp = new Date(io.now()).toISOString().replace(/[-:]|\.\d{3}/gu, "");
+  const dumps = names.filter((name) => DUMP.test(name) && name <= `hail-${stamp}.dump`).sort();
   const dump = dumps.at(-1);
   if (!dump) return fail("dump");
   const dumpPath = path.join(plan.dir, dump);

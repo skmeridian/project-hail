@@ -246,6 +246,14 @@ describe("one run of the encrypted backup copy", { skip: cannot }, () => {
     assert.equal(again.signIns + again.puts.length, 0, "the same dump is not sent twice");
   });
 
+  it("does not let a dump from a wrong clock hide the newer ones", async () => {
+    await fresh();
+    await writeFile(file("dumps", "hail-20991231T000000Z.dump"), "from a wrong clock");
+    const { ok, puts } = await run(accept);
+    assert.equal(ok, true);
+    assert.match(puts[0]?.url ?? "", /hail-20261229T010203Z/u);
+  });
+
   it("believes only a 201 that names the same checksum", async () => {
     for (const headers of [{}, { "content-md5": "wrong" }]) {
       await fresh();

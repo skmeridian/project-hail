@@ -409,7 +409,7 @@ function runsCode(capabilities: IsolationOptions["capabilities"]): boolean {
 
 /**
  * With `workspace.run_as`, prove as that user that the App key, the
- * configuration and the environment file cannot be read, that the database
+ * configuration, the environment file and the backups cannot be read, that the database
  * cannot be entered as hail, and that the work root can be walked through
  * and not written. Without
  * the setting, a live worker is warned. A failure in live mode refuses to
@@ -492,6 +492,11 @@ export async function assertRunAs(config: HailConfig, options: RunAsCheckOptions
   }
   const envFile = options.env["HAIL_ENV_FILE"] ?? DEFAULT_ENV_FILE;
   if (path.isAbsolute(envFile) && (await present(envFile))) paths.push(envFile);
+  // The key that signs in for the second backup copy, and the dumps, which are plain text.
+  for (const name of ["HAIL_BACKUP_COPY_SIGNIN", "HAIL_BACKUP_DIR"]) {
+    const kept = options.env[name];
+    if (kept !== undefined && path.isAbsolute(kept)) paths.push(kept);
+  }
   const passwd = options.passwdText ?? (await readFile("/etc/passwd", "utf8").catch(() => null));
   if (passwd === null || passwd.length === 0) {
     fail(
