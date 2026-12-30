@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { stringify } from "yaml";
 
@@ -816,7 +817,7 @@ describe("hail doctor", () => {
         HAIL_BACKUP_DIR: "/var/backups/hail",
         HAIL_BACKUP_COPY_URL: "https://examplestore.invalid/nightly",
       },
-      files: new FakeConfigFiles({ "/var/backups/hail/copy-state.json": record }),
+      files: new FakeConfigFiles({ [path.join("/var/backups/hail", "copy-state.json")]: record }),
     });
     await runCli(["doctor", "--quick", "--json"], context);
     const body = JSON.parse(out()) as { checks: { id: string; level: string; detail: string }[] };
