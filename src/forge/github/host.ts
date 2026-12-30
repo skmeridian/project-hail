@@ -16,7 +16,7 @@ import type {
   PullRequests,
   RepoMeta,
 } from "../types.js";
-import type { RecentDelivery } from "../types/webhook.js";
+import type { RecentDeliveries, RecentDelivery } from "../types/webhook.js";
 import type { ReviewThreads, TokenProvider, WebhookSource } from "../types.js";
 import { GitHubApi } from "./api.js";
 import { createBranchChanges } from "./branchChanges.js";
@@ -304,13 +304,13 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
       ...(appApi === undefined
         ? {}
         : {
-            recentDeliveries: async (): Promise<readonly RecentDelivery[]> => {
+            recentDeliveries: async (): Promise<RecentDeliveries> => {
               const page = await appApi.readCapped(
                 // Only the App itself may ask this, not the token that reads.
                 { method: "GET", path: "/app/hook/deliveries", asWriter: true },
                 3,
               );
-              return page.items.map(recentDelivery);
+              return { items: page.items.map(recentDelivery), cutOff: page.cutOff };
             },
           }),
     },

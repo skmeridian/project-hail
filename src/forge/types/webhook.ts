@@ -132,6 +132,13 @@ export interface NormalisedEvent {
   readonly payload: NormalisedPayload;
 }
 
+export interface RecentDeliveries {
+  /** Newest first. */
+  readonly items: readonly RecentDelivery[];
+  /** There are older ones that were not read. */
+  readonly cutOff: boolean;
+}
+
 /**
  * Webhook authentication and normalisation for one forge instance.
  *
@@ -148,7 +155,7 @@ export interface WebhookSource {
    */
   parse(rawBody: Uint8Array, headers: WebhookHeaders): NormalisedEvent | null;
   /** GitHub App deliveries; absent for other credentials or code hosts. */
-  recentDeliveries?(): Promise<readonly RecentDelivery[]>;
+  recentDeliveries?(): Promise<RecentDeliveries>;
 }
 
 /** The delivery row for an event. Keeps the forge id: delivery identity is `(forgeId, deliveryId)`. */

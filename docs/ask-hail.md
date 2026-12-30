@@ -73,10 +73,16 @@ Sign in to Hail's status site and choose **Copy for my AI** on the start page, o
 These apps cannot run a command. They can ask Hail's [status site](../deploy/cloudflare/README.md), when it runs where they can reach it and its operator has switched that on (`HAIL_WEBSITE_APPS`):
 
 1. In the app, add a custom connector (some call it an app or an extension) with the address of the site and `/mcp` behind it, such as `https://status.example.com/mcp`. Where it asks for a client id or a secret, leave them empty.
-2. The app opens the site. Sign in with GitHub when it asks, check that it names the app you came from, and choose **Allow**.
+2. The app opens the site. Sign in with GitHub when it asks, check that it names the app you came from and the address that the app uses, and choose **Allow**.
 3. Ask: "Where does issue 12 stand?", "What waits for me?", "Why did it stop?"
 
 The app reads exactly what you see on the site and can change nothing. It gets text without commands. What it reads goes to its vendor. Your account is checked against the list of readers for every question, so whoever is taken off the list gets no more answers after the next report. A connection lasts while it is used at least once in 90 days.
+
+An answer goes only to exact addresses. Those of Claude, and one of ChatGPT, are built in. Gemini, and some connectors of ChatGPT, use an address with a part of its own that anybody can get for a project of theirs, so the operator has to allow yours once:
+
+1. Try to connect. The app says that it failed.
+2. The operator looks at the log of the site (`npx wrangler@4.177.0 tail` while you try again) for `site.app.refused`. It names the address.
+3. The operator adds it only when it is from that try, with `npx wrangler@4.177.0 secret put HAIL_WEBSITE_APP_ADDRESSES`. This replaces the whole list, so all addresses go in, with commas between them. Then connect again.
 
 This has been tried with invented apps only, not yet with the real ones.
 

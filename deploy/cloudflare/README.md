@@ -15,6 +15,7 @@ Set these Worker secrets or variables by name:
 | `HAIL_WEBSITE_ALERT_FROM`           | One sender address on the onboarded sending domain.                               |
 | `HAIL_WEBSITE_ALERT_TO`             | One verified receiving address.                                                   |
 | `HAIL_WEBSITE_APPS`                 | `on` lets readers connect a chat app. Anything else: no app.                      |
+| `HAIL_WEBSITE_APP_ADDRESSES`        | Exact return addresses of apps that are not built in, with commas between them.   |
 | `HAIL_WEBSITE_CHANGES`              | `on` lets people change settings here. Needs the key below.                       |
 | `HAIL_WEBSITE_CHANGE_KEY`           | Secret: signs each change, `ed25519-private:` and 43 characters.                  |
 | `HAIL_ALERT_MAIL`                   | Optional Cloudflare `send_email` binding for alerts.                              |
@@ -27,7 +28,7 @@ node -e 'const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519")
 
 Without a valid key nobody sees the settings pages, and reports arrive as before. At most 50 changes wait for Hail, and one account may ask for 20 in an hour.
 
-With `HAIL_WEBSITE_APPS` set to `on`, readers can [connect Claude, Gemini or ChatGPT](../../docs/ask-hail.md). Those apps register themselves; answers go only to the return addresses of these three. The site stores nothing of them but the ids of used codes, for at most 90 days. To end all connections at once, change `HAIL_WEBSITE_SESSION_SECRET`; that signs everybody out as well.
+With `HAIL_WEBSITE_APPS` set to `on`, readers can [connect Claude, Gemini or ChatGPT](../../docs/ask-hail.md). Those apps register themselves; answers go only to exact return addresses: those of Claude and one of ChatGPT, and those in `HAIL_WEBSITE_APP_ADDRESSES`. Gemini needs yours there, and [the log names it](../../docs/ask-hail.md#in-claude-gemini-or-chatgpt-on-the-phone-or-the-web). Never list an address that somebody sends you. Taking one off stops new connections, not those that exist. The site stores nothing of them but the ids of used codes, for at most 90 days. To end all connections at once, change `HAIL_WEBSITE_SESSION_SECRET`; that signs everybody out as well.
 
 Create a GitHub OAuth app with the callback URL `<HAIL_WEBSITE_ORIGIN>/callback`. Request no scope. Sign-in reads the numeric account id from GitHub and does not retain the access token.
 

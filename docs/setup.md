@@ -738,7 +738,7 @@ sudo systemctl start hail-publish && sudo systemctl enable --now hail-publish.ti
 Three things can be added, each off until you do it:
 
 - **A mail when Hail falls silent,** also when the whole computer is off: [A mail when reports stop](../deploy/cloudflare/README.md#a-mail-when-reports-stop).
-- **Questions from Claude, Gemini or ChatGPT on the phone:** `echo on | npx wrangler@4.177.0 secret put HAIL_WEBSITE_APPS`, then [connect the app](ask-hail.md#in-claude-gemini-or-chatgpt-on-the-phone-or-the-web).
+- **Questions from Claude, Gemini or ChatGPT on the phone:** `echo on | npx wrangler@4.177.0 secret put HAIL_WEBSITE_APPS`, then [connect the app](ask-hail.md#in-claude-gemini-or-chatgpt-on-the-phone-or-the-web). Gemini needs one more step, which is written there.
 - **Changing settings on the website,** below.
 
 ### Change settings on the website

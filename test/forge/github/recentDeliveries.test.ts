@@ -37,10 +37,20 @@ describe("GitHub App hook deliveries", () => {
 
     const found = await host.webhooks.recentDeliveries?.();
     assert.deepEqual(
-      found?.map((row) => row.guid),
-      ["g1", "g2", "g3"],
+      [found?.items.map((row) => row.guid), found?.cutOff],
+      [["g1", "g2", "g3"], false],
     );
     assert.equal(app.calls.length, 3);
+  });
+
+  it("says when there are more than it reads", async () => {
+    const app = new StubTransport();
+    const path = "/app/hook/deliveries";
+    const link = `<https://api.forge.example${path}?cursor=on&per_page=100>; rel="next"`;
+    app.on("GET", `${path}?per_page=100`, { json: [], headers: { link } });
+    app.on("GET", `${path}?cursor=on&per_page=100`, { json: [], headers: { link } });
+    const { host } = setup("app", { appTransport: app, readTransport: new StubTransport() });
+    assert.equal((await host.webhooks.recentDeliveries?.())?.cutOff, true);
   });
 
   it("is not available without the App transport", () => {

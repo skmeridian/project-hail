@@ -12,7 +12,7 @@
 
 Status: the contracts (`types.ts`, see [docs/architecture.md](../../docs/architecture.md)) and the shared HTTP layer below exist. Adapters live in subdirectories and state their own status: GitHub, GitLab, Gitea/Forgejo, Azure DevOps and Bitbucket Cloud each assemble a `CodeHost` (GitHub's covers webhooks, authentication, reads and writes; the other four are experimental). The in-memory fake and the conformance suite are under `test/`.
 
-GitHub App webhooks may expose `recentDeliveries`, newest first, bounded to three pages. The records include delivery GUID, time, response status and event/action, but no repository identity; consumers must not infer that an acknowledged event was lost from these fields alone.
+GitHub App webhooks may expose `recentDeliveries`, newest first, bounded to three pages, and say when there were more. The records include delivery GUID, time, response status and event/action, but no repository identity; consumers must not infer that an acknowledged event was lost from these fields alone.
 
 ## Shared HTTP layer
 

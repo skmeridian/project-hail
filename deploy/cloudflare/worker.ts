@@ -60,6 +60,9 @@ function settingsOf(env: Env): SiteSettings {
     ...(env.HAIL_WEBSITE_ORIGIN === undefined ? {} : { origin: env.HAIL_WEBSITE_ORIGIN }),
     pushSecrets,
     apps: env.HAIL_WEBSITE_APPS === "on",
+    ...(env.HAIL_WEBSITE_APP_ADDRESSES === undefined
+      ? {}
+      : { appAddresses: env.HAIL_WEBSITE_APP_ADDRESSES }),
     ...(env.HAIL_WEBSITE_SESSION_SECRET === undefined
       ? {}
       : { sessionSecret: env.HAIL_WEBSITE_SESSION_SECRET }),

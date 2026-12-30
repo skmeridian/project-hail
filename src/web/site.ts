@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 import { html } from "../util/html.js";
+import { returnAddresses } from "./appSignin.js";
 import { APP_ROUTES, appRoute } from "./appRoutes.js";
 import type { UseOnce } from "./appSignin.js";
 import { receive } from "./receive.js";
@@ -54,6 +55,8 @@ export interface SiteSettings {
   readonly githubClientSecret?: string;
   /** Chat apps may be connected. They are other people's computers, so a site at `localhost` never takes any. */
   readonly apps?: boolean;
+  /** Exact addresses of apps that are not built in, divided by commas or spaces. */
+  readonly appAddresses?: string;
   /** The site runs on the computer of Hail, so `http://localhost:<port>` is an origin too. */
   readonly local?: boolean;
 }
@@ -280,13 +283,18 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
     });
   };
   const forApp = async (request: SiteRequest, secret: string): Promise<SiteResponse> => {
+    const addresses = returnAddresses(ports.settings.appAddresses);
+    if (addresses === null) {
+      ports.log("site.app.failed", { setting: "HAIL_WEBSITE_APP_ADDRESSES" });
+      return response(503);
+    }
     const now = ports.now();
     const { method, path, headers, body } = request;
     const token = cookieValue(headers, SESSION_COOKIE);
     const account = parseSession(token, secret, now);
     const reply = await appRoute(
       {
-        ...{ origin: ports.settings.origin ?? "", secret, log: ports.log },
+        ...{ origin: ports.settings.origin ?? "", secret, allowed: addresses, log: ports.log },
         useOnce: (id, until) => ports.useOnce(`app:${id}`, until),
         view: async (reader, at) => {
           const shown = await present(at);

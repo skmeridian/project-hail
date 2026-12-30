@@ -250,6 +250,32 @@ describe("chat apps at the status site", () => {
   });
 });
 
+describe("the addresses of chat apps", () => {
+  const gemini = "https://oauth-redirect.googleusercontent.com/r/invented_1";
+  const wish = (address: string) => JSON.stringify({ redirect_uris: [address] });
+
+  it("shows the whole address that the answer goes to", async () => {
+    const { page } = await world().connect();
+    assert.ok(String(page.body).includes(RETURN));
+  });
+
+  it("logs the refused address of a known vendor only, so that the operator can list it", async () => {
+    const w = world();
+    assert.equal((await w.call("POST", "/register", {}, wish(gemini))).status, 400);
+    assert.equal(w.logs.at(-1), JSON.stringify(["site.app.refused", { address: gemini }]));
+    await w.call("POST", "/register", {}, wish("https://example.invalid/x"));
+    assert.equal(w.logs.at(-1), JSON.stringify(["site.app.refused", null]));
+    const listed = world({ appAddresses: gemini });
+    assert.equal((await listed.call("POST", "/register", {}, wish(gemini))).status, 201);
+  });
+
+  it("answers no app when the list cannot be read", async () => {
+    const w = world({ appAddresses: "https://*.example.invalid/r" });
+    assert.equal((await w.call("POST", "/register", {}, wish(RETURN))).status, 503);
+    assert.match(String(w.logs.at(-1)), /HAIL_WEBSITE_APP_ADDRESSES/u);
+  });
+});
+
 describe("chat apps at Cloudflare", () => {
   const post = (path: string, body: string, headers = {}) =>
     new Request(`${ORIGIN}${path}`, { method: "POST", body, headers });
@@ -259,6 +285,11 @@ describe("chat apps at Cloudflare", () => {
     assert.equal((await storeWith({}).fetch(post("/register", body))).status, 404);
     const store = storeWith({ HAIL_WEBSITE_APPS: "on" });
     assert.equal((await store.fetch(post("/register", body))).status, 201);
+    const own = "https://chatgpt.com/connector/oauth/invented";
+    const wish = JSON.stringify({ redirect_uris: [own] });
+    assert.equal((await store.fetch(post("/register", wish))).status, 400);
+    const open = storeWith({ HAIL_WEBSITE_APPS: "on", HAIL_WEBSITE_APP_ADDRESSES: own });
+    assert.equal((await open.fetch(post("/register", wish))).status, 201);
     assert.equal((await store.fetch(post("/register", "x".repeat(70_000)))).status, 413);
     const basic = { authorization: "Basic eDp5" };
     assert.equal((await store.fetch(post("/token", "grant_type=x", basic))).status, 401);

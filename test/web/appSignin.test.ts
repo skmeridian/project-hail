@@ -8,12 +8,13 @@ import {
   consentToken,
   exchange,
   issueCode,
-  knownReturnAddress,
+  listable,
   metadataOf,
   readAccess,
   readAuthorize,
   readConsent,
   registerApp,
+  returnAddresses,
 } from "../../src/web/appSignin.js";
 import type { AppRequest, UseOnce } from "../../src/web/appSignin.js";
 
@@ -25,13 +26,15 @@ const OTHER_KEY = "invented-signing-key-for-these-tests-2";
 const ORIGIN = "https://status.example.invalid";
 const RETURN = "https://claude.ai/api/mcp/auth_callback";
 const VERIFIER = "invented-verifier-".repeat(3);
+const ALLOWED = returnAddresses() ?? new Set<string>();
+const WHERE = { origin: ORIGIN, now: NOW, allowed: ALLOWED };
 const hash = (text: string): string => createHash("sha256").update(text).digest("base64url");
 const later = (ms: number): Date => new Date(NOW.getTime() + ms);
 
 type Method = "none" | "client_secret_post" | "client_secret_basic";
 function register(method: Method = "none", key = KEY) {
   const body = { redirect_uris: [RETURN], token_endpoint_auth_method: method, client_name: "x" };
-  const reply = registerApp(key, body, NOW).body;
+  const reply = registerApp(key, body, WHERE).body;
   const { client_id: id, client_secret: secret } = reply as Record<string, string | undefined>;
   assert.ok(id !== undefined);
   return { id, secret: secret ?? "" };
@@ -79,7 +82,7 @@ describe("the sign-in of a chat app", () => {
         ...{ code_challenge: hash(VERIFIER), code_challenge_method: "S256" },
         ...{ resource: `${ORIGIN}/mcp`, scope: "anything" },
       });
-      const read = readAuthorize(KEY, query, ORIGIN);
+      const read = readAuthorize(KEY, query, WHERE);
       assert.ok(read.kind === "request");
       const who = { account: "1001", browser: "cookie" };
       const consent = consentToken(KEY, read.request, who, NOW);
@@ -112,49 +115,62 @@ describe("the sign-in of a chat app", () => {
     });
   }
 
-  it("goes back only to the plain addresses of the known apps", () => {
-    const good = [
-      RETURN,
-      "https://claude.com/api/mcp/auth_callback",
-      "https://oauth-redirect.googleusercontent.com/r/invented_1",
-      "https://chatgpt.com/connector_platform_oauth_redirect",
-      "https://chatgpt.com/connector/oauth/a_b-9",
+  it("goes back only to addresses that belong to one app, and to those an operator lists exactly", () => {
+    const gemini = "https://oauth-redirect.googleusercontent.com/r/invented_1";
+    const chat = "https://chatgpt.com/connector/oauth/a_b-9";
+    const shared = [gemini, chat, "https://oauth-redirect.googleusercontent.com/a/other"];
+    const others = [
+      `${RETURN}/`,
+      `${RETURN}?x=1`,
+      "https://example.invalid/",
+      "https://CLAUDE.ai/",
     ];
-    const bad = [
-      ...["http://claude.ai/api/mcp/auth_callback", `${RETURN}/`, `${RETURN}?x=1`, `${RETURN}#x`],
-      ...["https://claude.ai.example.invalid/api/mcp/auth_callback", `${RETURN}?`],
-      ...[
-        "https://claude.ai:444/api/mcp/auth_callback",
-        "https://u@claude.ai/api/mcp/auth_callback",
-      ],
-      ...["https://claude.ai/api%2Fmcp/auth_callback", "https://CLAUDE.ai/api/mcp/auth_callback"],
-      ...[
-        "https://chatgpt.com/connector/oauth/x/y",
-        "https://chatgpt.com/",
-        "javascript:1",
-        7,
-        null,
-      ],
-    ];
+    for (const address of [...shared, ...others])
+      assert.equal(ALLOWED.has(address), false, address);
     assert.deepEqual(
-      good.filter((address) => !knownReturnAddress(address)),
-      [],
+      [...ALLOWED],
+      [
+        RETURN,
+        "https://claude.com/api/mcp/auth_callback",
+        "https://chatgpt.com/connector_platform_oauth_redirect",
+      ],
     );
+    const listed = returnAddresses(` ${gemini},\n${chat} `);
     assert.deepEqual(
-      bad.filter((address) => knownReturnAddress(address)),
-      [],
+      shared.map((address) => listed?.has(address)),
+      [true, true, false],
     );
+    assert.equal(listed?.has(RETURN), true);
+    for (const bad of [
+      ...["http://claude.ai/x", `${RETURN}?`, `${RETURN}#x`, "https://claude.ai:444/x"],
+      ...["https://u@claude.ai/x", "https://CLAUDE.ai/x", "javascript:1", "*"],
+      ...["https://example.invalid", `https://example.invalid/${"x".repeat(300)}`],
+    ])
+      assert.equal(returnAddresses(`${gemini},${bad}`), null, bad);
+    assert.deepEqual([...shared, ...others, RETURN, 7, null].filter(listable), shared);
+  });
+
+  it("asks the list again at the consent, for an address that was taken off it since", () => {
+    const gemini = "https://oauth-redirect.googleusercontent.com/r/invented_1";
+    const allowed = returnAddresses(gemini) ?? new Set<string>();
+    const { body } = registerApp(KEY, { redirect_uris: [gemini] }, { now: NOW, allowed });
+    const query = new URLSearchParams({
+      ...{ client_id: String(body["client_id"]), redirect_uri: gemini, response_type: "code" },
+      ...{ code_challenge: hash(VERIFIER), code_challenge_method: "S256" },
+    });
+    assert.equal(readAuthorize(KEY, query, { origin: ORIGIN, allowed }).kind, "request");
+    assert.equal(readAuthorize(KEY, query, WHERE).kind, "refused");
   });
 
   it("registers an app, ignores what else it says, and says no in the words of the standard", () => {
     const body = { redirect_uris: [RETURN], scope: "x", application_type: "web", client_name: "x" };
-    const reply = registerApp(KEY, body, NOW);
+    const reply = registerApp(KEY, body, WHERE);
     assert.equal(reply.status, 201);
     assert.deepEqual(reply.body["redirect_uris"], [RETURN]);
     assert.equal(reply.body["client_id_issued_at"], NOW.getTime() / 1000);
     assert.equal(reply.body["token_endpoint_auth_method"], "client_secret_basic");
     assert.equal("client_name" in reply.body, false);
-    const errorOf = (given: unknown) => registerApp(KEY, given, NOW).body["error"];
+    const errorOf = (given: unknown) => registerApp(KEY, given, WHERE).body["error"];
     for (const redirect_uris of [undefined, RETURN, [], [RETURN, "https://example.invalid/"]])
       assert.equal(errorOf({ redirect_uris }), "invalid_redirect_uri");
     assert.equal(errorOf({ redirect_uris: Array(6).fill(RETURN) }), "invalid_redirect_uri");
@@ -171,7 +187,7 @@ describe("the sign-in of a chat app", () => {
       readAuthorize(
         KEY,
         new URLSearchParams(`${String(new URLSearchParams({ ...base, ...patch }))}${more}`),
-        ORIGIN,
+        WHERE,
       );
     assert.equal(read({}).kind, "request");
     for (const patch of [
@@ -311,7 +327,7 @@ describe("the sign-in of a chat app", () => {
     const other = registerApp(
       KEY,
       { redirect_uris: [RETURN], token_endpoint_auth_method: "none" },
-      later(1),
+      { ...WHERE, now: later(1) },
     );
     assert.equal(await renew(refresh, later(DAY), String(other.body["client_id"])), 400);
     assert.equal(await renew(String(first.body["access_token"]), NOW), 400);
