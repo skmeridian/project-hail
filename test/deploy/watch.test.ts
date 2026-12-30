@@ -556,7 +556,7 @@ describe("doctor watcher", () => {
       HAIL_WATCH_STATE: state,
       HAIL_DOCTOR_TIMEOUT_MS: "1000",
       HAIL_ALERT_TIMEOUT_MS: "1000",
-      HOME: "/home/sk/hail-codex-tmp/hail-grok-ops/home",
+      HOME: os.tmpdir(),
     };
     const unread = await runWatch(base);
     assert.equal(unread.code, 0);
