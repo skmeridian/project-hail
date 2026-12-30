@@ -50,10 +50,8 @@ export function resolveConfig(
   const rawDefaults = rawRoot["defaults"] ?? {};
   const rawRepos = isPlainObject(rawRoot["repos"]) ? rawRoot["repos"] : {};
   const configured = new Set(Object.keys(parsed.repos).map((slug) => slug.toLowerCase()));
-  for (const [kind, readers] of [
-    ["push", parsed.website?.push?.readers],
-    ["local", parsed.website?.local?.readers],
-  ] as const) {
+  for (const kind of ["local", "push"] as const) {
+    const readers = parsed.website?.[kind]?.readers;
     const readersSeen = new Set<string>();
     readers?.forEach(({ accounts, repos: views }, index) => {
       const at = ["website", kind, "readers", index];
