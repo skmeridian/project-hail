@@ -430,6 +430,14 @@
       "default": {},
       "type": "object",
       "properties": {
+        "stuck_after": {
+          "default": "1d",
+          "anyOf": [
+            { "type": "number", "const": 0 },
+            { "type": "string", "const": "0" },
+            { "$ref": "#/$defs/__schema3" }
+          ]
+        },
         "concurrency": { "default": 2, "$ref": "#/$defs/__schema9" },
         "max_heavy_jobs": { "default": 8, "$ref": "#/$defs/__schema9" },
         "short_concurrency": { "default": 4, "$ref": "#/$defs/__schema9" },

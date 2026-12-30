@@ -52,7 +52,8 @@ export class PgEventArrivalStore implements EventArrivalStore {
        VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (forge_id) DO UPDATE SET looked_at = EXCLUDED.looked_at,
          state = EXCLUDED.state, failed = EXCLUDED.failed, lost = EXCLUDED.lost,
-         newest_good_at = COALESCE(EXCLUDED.newest_good_at, event_arrival.newest_good_at)`,
+         newest_good_at = COALESCE(EXCLUDED.newest_good_at, event_arrival.newest_good_at)
+         WHERE event_arrival.looked_at <= EXCLUDED.looked_at`,
       [
         record.forgeId,
         record.lookedAt,
@@ -69,7 +70,8 @@ export class PgEventArrivalStore implements EventArrivalStore {
       `INSERT INTO event_arrival (forge_id, looked_at, state, failed, lost, newest_good_at)
        VALUES ($1, $2, 'unread', 0, 0, NULL)
        ON CONFLICT (forge_id) DO UPDATE SET looked_at = EXCLUDED.looked_at,
-         state = 'unread', failed = 0, lost = 0`,
+         state = 'unread', failed = 0, lost = 0
+         WHERE event_arrival.looked_at <= EXCLUDED.looked_at`,
       [forgeId, lookedAt],
     );
   }

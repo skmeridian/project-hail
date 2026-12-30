@@ -1,6 +1,6 @@
 /**
  * Finds the first added module a test file refers to using a deliberately
- * small text scan. It does not parse comments, strings, templates, aliases,
+ * small text scan. Comments do not count. It does not parse strings, templates, aliases,
  * package imports, Python dynamic imports, or computed require/import calls.
  */
 const SCRIPT_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"];
@@ -29,7 +29,12 @@ function dirname(path: string): string {
   return slash < 0 ? "" : path.slice(0, slash);
 }
 
-function specifiers(text: string): string[] {
+/** Without block comments, and without lines that are nothing but a comment. */
+const withoutComments = (text: string): string =>
+  text.replace(/\/\*[^]*?\*\//gu, " ").replace(/^[ \t]*(?:\/\/|#).*$/gmu, "");
+
+function specifiers(source: string): string[] {
+  const text = withoutComments(source);
   const found: { at: number; value: string }[] = [];
   const patterns = [
     /\b(?:import|export)\s+(?:[^'";]*?\s+from\s*)?['"](\.{1,2}\/[^'"]+)['"]/gu,

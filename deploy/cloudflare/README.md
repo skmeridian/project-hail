@@ -37,7 +37,7 @@ Install Wrangler as a local, pinned development tool before deploying. From this
 
 Hail's own watcher runs on the same computer as Hail, so it is silent too when that computer is off. This Worker can tell one person instead. It counts from the last accepted report and writes after 15 minutes, or after five report intervals when that is longer. It writes again every 24 hours, at most seven times, and once more when reports come again. The mail names times only: no repository, no address and nothing out of a report.
 
-1. In Cloudflare's Email Service, set up a domain for sending. It adds DNS records, so take a subdomain when the domain already has mail elsewhere.
+1. In Cloudflare's Email Service, set up a domain for sending. It adds DNS records, among them a DMARC record with `p=reject` when the domain has none. Look at your existing mail setup first when the domain already sends mail elsewhere.
 2. Verify the receiving address there. Mail to verified addresses is free on every plan.
 3. Uncomment `send_email` in `wrangler.jsonc` and put the verified address in it.
 4. Set `HAIL_WEBSITE_ALERT_FROM` and `HAIL_WEBSITE_ALERT_TO`, then deploy.

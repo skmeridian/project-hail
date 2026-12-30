@@ -22,6 +22,13 @@ import { tooOld } from "./pageParts.js";
 
 const SIGNIN_COOKIE = "__Host-hail-signin";
 const SESSION_COOKIE = "__Host-hail";
+/** Every other page may be read with GET and HEAD. */
+const METHODS: Readonly<Record<string, readonly string[]>> = {
+  "/snapshot": ["PUT"],
+  "/sign-out": ["POST"],
+  // The way back from a sign-in works once, so nothing may use it up by only looking.
+  "/callback": ["GET"],
+};
 const SESSION_MS = 12 * 60 * 60_000;
 const SIGNIN_MS = 10 * 60_000;
 const RETAIN_MS = 24 * 60 * 60_000;
@@ -78,9 +85,9 @@ export interface SitePorts {
     readonly key: string;
     readonly keep: (change: KeptChange) => Promise<KeepResult>;
     readonly history: (now: Date) => Promise<readonly KeptRow[]>;
-    readonly waiting: (now: Date) => Promise<readonly WaitingChange[]>;
+    readonly waiting?: (now: Date) => Promise<readonly WaitingChange[]>;
     /** What Hail says became of them. One it has received is not handed out again. */
-    readonly heard: (results: SiteFacts["results"]) => Promise<void>;
+    readonly heard?: (results: SiteFacts["results"]) => Promise<void>;
   };
   readonly useOnce: UseOnce;
   readonly viewFor: (envelope: Envelope, accountId: string) => Promise<StatusSnapshot | null>;
@@ -333,10 +340,8 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
       settingMethods === undefined
     )
       return response(404);
-    const isPost = path === "/sign-out" || settingMethods?.includes("POST") === true;
-    const expected = path === "/snapshot" ? "PUT" : isPost ? "POST" : "GET";
-    if (method !== expected && !(method === "HEAD" && expected === "GET"))
-      return response(405, "", { allow: expected === "GET" ? "GET, HEAD" : expected });
+    const allowed = settingMethods ?? METHODS[path] ?? ["GET", "HEAD"];
+    if (!allowed.includes(method)) return response(405, "", { allow: allowed.join(", ") });
     const absent = missing(ports.settings, path);
     if (absent.length > 0)
       return response(
@@ -382,11 +387,12 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
       if (result !== 204) return response(result);
       if (ports.changes === undefined) return response(result);
       try {
-        await ports.changes.heard(heardResults);
+        await ports.changes.heard?.(heardResults);
       } catch {
         ports.log("site.changes.unnoted");
       }
       try {
+        if (ports.changes.waiting === undefined) return response(result);
         return response(200, encodeAnswer(await ports.changes.waiting(now)), {
           "content-type": "application/json; charset=utf-8",
         });
@@ -514,13 +520,12 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
       const facts = envelope.changes ?? null;
       if (facts === null) return response(404, page("<p>Not found.</p>"), HTML);
       const { origin = "" } = ports.settings;
-      const useOnce = (id: string, until: number) => ports.useOnce(id, until);
       const { key, keep, history } = changes;
       const token = cookieValue(request.headers, SESSION_COOKIE) ?? "";
       let reply;
       try {
         reply = await settingRoute(
-          { origin, secret, key, keep, history, useOnce, log: ports.log },
+          { origin, secret, key, keep, history, log: ports.log },
           {
             ...{ path, query, headers: request.headers, body: request.body, now, facts, footer },
             snapshot,

@@ -88,6 +88,23 @@ describe("mayHaveForgotten", () => {
     assert.equal(await ledger.has(...KEY), true);
   });
 
+  it("asks the code host also when the backup says that nothing was sent yet", async () => {
+    let made = 0;
+    const write = (): Promise<void> => {
+      made += 1;
+      return Promise.resolve();
+    };
+    const ledger = new PgEffectLedger(testDb.db, {
+      ...{ fence: unfenced("test"), looksFirst: true, staleReservationSeconds: 1 },
+    });
+    await ledger.reserve(...KEY);
+    await testDb.db.query("UPDATE effect SET updated_at = now() - interval '1 day'");
+    const probe = () => Promise.resolve({ happened: true });
+    assert.equal((await ledger.once(...KEY, write, { probe })).ran, false);
+    assert.equal(made, 0);
+    assert.equal(await ledger.has(...KEY), true);
+  });
+
   it("makes a write that the code host does not know of, once", async () => {
     let made = 0;
     const write = (): Promise<void> => {

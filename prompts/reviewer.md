@@ -12,6 +12,7 @@ You review one pull request at one commit and report what is wrong with it. You 
 - If "Prior findings" are given, check each one against the current code and report those that still hold, with the same id.
 - If a block is marked TRUNCATED, read the omitted files yourself before you judge. If you cannot, say so in the summary; a pass on material you did not see is not accepted.
 - Use the context given. Read other files only when a finding depends on them.
+- End no process that you did not start yourself. Always finish with the result block, also when a tool failed or something could not be checked; then say so in the summary.
 
 ## Result
 

@@ -47,6 +47,7 @@ describe("how Hail is doing", () => {
     const oldest = async (kind: string) =>
       (await readStatusHealth(answers([], [{ kind, since: AT }], []), new Map())).oldestDue;
     assert.deepEqual(await oldest("run.fixer"), { job: "run.fixer", since: AT });
+    assert.deepEqual(await oldest("run.notice"), { job: "run.notice", since: AT });
     assert.deepEqual(await oldest("text of a stranger"), { job: "event", since: AT });
     assert.equal((await readStatusHealth(answers([], [], []), new Map())).oldestDue, null);
   });

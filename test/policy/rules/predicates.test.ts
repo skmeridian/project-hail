@@ -162,6 +162,17 @@ describe("toRulePredicates", () => {
         [ran("completed"), "park", "visual-check-failed"],
         [ran("completed", "skipped"), "park", "visual-check-empty"],
         [ran("completed", "neutral"), "park", "visual-check-empty"],
+        [
+          snapshot({
+            checks: readable([
+              {
+                ...{ name: "Render preview", status: "completed", conclusion: "success" },
+                ...{ headSha: HEAD, otherWorkflow: { withheldSourceId: "ci", path: "ci.yml" } },
+              },
+            ]),
+          }),
+          ...(["park", "visual-check-failed"] as const),
+        ],
         [snapshot({ checks: unreadable() }), "wait", "rule-visual-approval-unreadable"],
       ] as const;
       for (const [snap, kind, reason] of cases) {

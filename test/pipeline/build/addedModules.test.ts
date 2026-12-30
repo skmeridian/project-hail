@@ -64,3 +64,11 @@ test("tries the source names that a written extension can stand for", () => {
   assert.equal(needs("a.jsx", "src/a.tsx"), "src/a.tsx");
   assert.equal(needs("a.css", "src/a.ts"), null);
 });
+
+test("takes no import that only stands in a comment", () => {
+  const line = 'import { x } from "../src/new.js";';
+  for (const text of [`// ${line}`, `/* ${line} */`, `/**\n * ${line}\n */`, `# ${line}`])
+    assert.equal(addedModuleNeeded({ path: "test/a.test.ts", text }, ["src/new.ts"]), null, text);
+  const text = `/* about it */ ${line}`;
+  assert.equal(addedModuleNeeded({ path: "test/a.test.ts", text }, ["src/new.ts"]), "src/new.ts");
+});

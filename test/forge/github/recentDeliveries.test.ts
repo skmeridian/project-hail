@@ -33,7 +33,7 @@ describe("GitHub App hook deliveries", () => {
     app.on("GET", "/app/hook/deliveries?cursor=three&per_page=100", {
       json: [delivery(3, "g3")],
     });
-    const { host } = setup("app", { appTransport: app });
+    const { host } = setup("app", { appTransport: app, readTransport: new StubTransport() });
 
     const found = await host.webhooks.recentDeliveries?.();
     assert.deepEqual(

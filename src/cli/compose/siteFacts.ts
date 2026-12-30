@@ -2,8 +2,12 @@ import { SITE_SETTINGS } from "../../config/siteSettingList.js";
 import { sourcesOf } from "../../config/siteSettings.js";
 import type { HailConfig } from "../../config/types.js";
 import type { FailoverEntry } from "../../config/seats.js";
+import type { Db } from "../../core/db.js";
+import { siteTreeOf } from "../../core/siteTree.js";
 import type { SiteTreeRead } from "../../core/siteTree.js";
+import type { JsonValue } from "../../core/types/json.js";
 import { isSiteRefusal } from "../../util/siteRefusal.js";
+import { wrongFact } from "../../web/wire.js";
 import type { SiteFacts } from "../../web/wire.js";
 import { layer } from "./siteConfig.js";
 
@@ -36,19 +40,26 @@ const jsonCopy = (value: unknown): unknown => {
 const holds = (repos: "all" | readonly string[], repo: string): boolean =>
   repos === "all" || repos.some((name) => name.toLowerCase() === repo.toLowerCase());
 
+type Readers = readonly {
+  readonly accounts: readonly string[];
+  readonly repos: "all" | readonly string[];
+}[];
+
 /** Builds the bounded, closed-list facts that accompany a status report. */
 export function siteFactsOf(input: {
   readonly raw: unknown;
   readonly file: HailConfig;
   readonly tree: SiteTreeRead;
   readonly rows: readonly SiteChangeRow[];
+  /** Who may see what at the site these facts are for. */
+  readonly readers: Readers;
   readonly now: Date;
 }): SiteFacts {
-  const { raw, file, tree, rows, now } = input;
+  const { raw, file, tree, rows, readers, now } = input;
   const config = file.website?.changes;
   const revision = tree.state === "tree" ? tree.tree.revision : 0;
   const people = (config?.accounts ?? []).flatMap((account) => {
-    const repositories = (file.website?.push?.readers ?? [])
+    const repositories = readers
       .filter(({ accounts }) => accounts.includes(account))
       .flatMap(({ repos }) =>
         Object.entries(file.repos)
@@ -138,4 +149,30 @@ export function siteFactsOf(input: {
   if (Buffer.byteLength(JSON.stringify(facts), "utf8") > 64 * 1024)
     facts = { ...facts, state: "too-large", settings: [], agents: [], max: {}, loosen: [] };
   return facts;
+}
+
+/**
+ * The same from the database: the stored changes, and what became of the
+ * messages of the last day. `wrong` names a value that no website takes.
+ * Throws for a login that is not in `hail_publisher`.
+ */
+export async function readSiteFacts(
+  db: Db,
+  raw: unknown,
+  file: HailConfig,
+  readers: Readers,
+  now: Date,
+): Promise<{ readonly facts: SiteFacts; readonly wrong: string | null }> {
+  const stored = await db.query<{ readonly value: JsonValue }>(
+    "SELECT value FROM hail_site.runtime_config",
+  );
+  const { rows } = await db.query<SiteChangeRow>(
+    `SELECT id, state, reason, received_at, settled_at FROM hail_site.site_change
+      WHERE received_at > now() - interval '1 day' ORDER BY received_at DESC, id LIMIT 500`,
+  );
+  const facts = siteFactsOf({
+    ...{ raw, file, readers, now, rows },
+    tree: siteTreeOf(stored.rows),
+  });
+  return { facts, wrong: wrongFact(facts) };
 }

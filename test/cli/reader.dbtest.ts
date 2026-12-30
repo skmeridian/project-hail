@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { after, before, describe, it } from "node:test";
 
@@ -15,6 +14,7 @@ import type { Db } from "../../src/core/db.js";
 import { STATUS_CODES, explainReason } from "../../src/core/statusReasons.js";
 import { JOB_NEEDS } from "../../src/core/types/jobs.js";
 import { readStatusHealth } from "../../src/core/statusHealth.js";
+import { readMessage } from "../../src/web/changeMessage.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
 import { minimal } from "../config/fixtures.js";
@@ -174,6 +174,12 @@ describe("the reader account", () => {
       prs: { 12: { state: "open", labels: [HIDDEN], textDigest: HIDDEN } },
     });
     const run = (sql: string, ...params: string[]) => scratch.db.query(sql, params);
+    await run(
+      "INSERT INTO site_change (id, raw, signature, before) VALUES ($1, $2, 'sig', $2)",
+      "123e4567-e89b-42d3-a456-999999999997",
+      HIDDEN,
+    );
+    await assert.rejects(reader.query(`SELECT * FROM ${views}_site.asked_here`));
     await run(
       "INSERT INTO thread (thread_key, repo, pr, head_sha) VALUES ($1, 'octo-org/widgets', 12, $2)",
       KEY,
@@ -354,6 +360,173 @@ describe("the reader account", () => {
     assert.match(full.err, /can change everything.*HAIL_READ_DATABASE_URL/u);
   });
 
+  it("keeps local requests once, enforces queue and account limits, and hides the view from readers", async () => {
+    const own = new URL(testDatabaseUrl());
+    [own.username, own.password] = [publisherLogin, id];
+    const publisher = connectDb({ connectionString: own.href, schema: views, maxConnections: 1 });
+    const result = (changeId: string, account: string) =>
+      publisher.query<{ result: string }>(
+        `SELECT ${views}_site.keep_here($1::uuid, $2, 'sig', 'what the person saw') AS result`,
+        [changeId, JSON.stringify({ account })],
+      );
+    try {
+      await scratch.db.query("TRUNCATE site_change");
+      await assert.rejects(
+        reader.query(`SELECT ${views}_site.keep_here(gen_random_uuid(), '{}', 'sig', 'seen')`),
+      );
+      assert.equal(
+        (await result("123e4567-e89b-42d3-a456-999999999001", "1001")).rows[0]?.result,
+        "kept",
+      );
+      assert.equal(
+        (await result("123e4567-e89b-42d3-a456-999999999001", "2002")).rows[0]?.result,
+        "kept",
+      );
+      const kept = await publisher.query<{ raw: string; before: string }>(
+        `SELECT raw, before FROM ${views}_site.asked_here WHERE id = $1::uuid`,
+        ["123e4567-e89b-42d3-a456-999999999001"],
+      );
+      assert.equal(kept.rows[0]?.raw, JSON.stringify({ account: "1001" }));
+      assert.equal(kept.rows[0]?.before, "what the person saw");
+      await publisher.query(`SELECT ${views}_site.keep($1::uuid, $2, 'sig')`, [
+        "123e4567-e89b-42d3-a456-999999999004",
+        "no JSON at all",
+      ]);
+      const withoutBefore = await publisher.query(
+        `SELECT id FROM ${views}_site.asked_here WHERE id = $1::uuid`,
+        ["123e4567-e89b-42d3-a456-999999999004"],
+      );
+      assert.deepEqual(withoutBefore.rows, []);
+      await assert.rejects(
+        reader.query(`SELECT raw FROM ${scratch.schema}.site_change WHERE before IS NULL`),
+      );
+      await assert.rejects(reader.query(`SELECT * FROM ${views}_site.asked_here`));
+      for (let index = 2; index <= 20; index += 1) {
+        const suffix = String(index).padStart(12, "0");
+        assert.equal(
+          (await result(`123e4567-e89b-42d3-a456-${suffix}`, "1001")).rows[0]?.result,
+          "kept",
+        );
+      }
+      assert.equal(
+        (await result("123e4567-e89b-42d3-a456-999999999002", "1001")).rows[0]?.result,
+        "too-many",
+      );
+      await scratch.db.query("TRUNCATE site_change");
+      for (let index = 1; index <= 50; index += 1) {
+        const suffix = String(index).padStart(12, "0");
+        assert.equal(
+          (await result(`123e4567-e89b-42d3-a456-${suffix}`, String(3000 + index))).rows[0]?.result,
+          "kept",
+        );
+      }
+      assert.equal(
+        (await result("123e4567-e89b-42d3-a456-999999999003", "4000")).rows[0]?.result,
+        "full",
+      );
+      await scratch.db.query("UPDATE site_change SET received_at = now() - interval '2 hours'");
+      for (let index = 51; index <= 200; index += 1) {
+        const suffix = String(index).padStart(12, "0");
+        await publisher.query(`SELECT ${views}_site.keep($1::uuid, '{}', 'sig')`, [
+          `123e4567-e89b-42d3-a456-${suffix}`,
+        ]);
+      }
+      assert.equal(
+        (await result("123e4567-e89b-42d3-a456-999999999005", "6006")).rows[0]?.result,
+        "full",
+      );
+    } finally {
+      await publisher.close();
+    }
+  });
+
+  it("takes a change from the form at the site on this computer to Hail", async () => {
+    await scratch.db.query("TRUNCATE site_change");
+    const origin = "http://localhost:8081";
+    const pair = generateKeyPairSync("ed25519");
+    const privateKey = `ed25519-private:${pair.privateKey.export({ format: "der", type: "pkcs8" }).subarray(-32).toString("base64url")}`;
+    const publicKey = `ed25519-public:${pair.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64url")}`;
+    const readers = [{ accounts: ["1001"], repos: "all" }];
+    const raw = minimal({
+      website: {
+        local: { origin, readers },
+        changes: { enabled: true, accounts: ["1001"], public_keys: [publicKey] },
+      },
+    });
+    const siteWith = (login: string) => {
+      const own = new URL(testDatabaseUrl());
+      [own.username, own.password] = [login, id];
+      const { runtime } = testRuntime({
+        env: {
+          HAIL_READ_DATABASE_URL: own.href,
+          HAIL_WEBSITE_SESSION_SECRET: "invented session text for local tests only",
+          HAIL_WEBSITE_GITHUB_CLIENT_ID: "invented-client",
+          HAIL_WEBSITE_GITHUB_CLIENT_SECRET: "invented-client-text",
+          HAIL_WEBSITE_CHANGES: "on",
+          HAIL_WEBSITE_CHANGE_KEY: privateKey,
+        },
+        ...{ clock: systemClock, fetch: githubFetch(1001) },
+        // The schema of this test has a name of its own.
+        connectDb: (options) => {
+          const db = connectDb({ ...options, schema: views });
+          const query = db.query.bind(db);
+          db.query = (sql: string, params) =>
+            query(sql.replaceAll("hail_site.", `${views}_site.`), params);
+          return db;
+        },
+      });
+      const said: string[] = [];
+      return {
+        said,
+        handle: composeLocalSite(parseConfig(raw), raw, runtime, (e) => said.push(e)),
+      };
+    };
+
+    const { handle, said } = siteWith(publisherLogin);
+    const cookie = await signIn(handle);
+    const post = (path: string, fields: Record<string, string>, from = origin) =>
+      handle({
+        ...{ method: "POST", path },
+        headers: { cookie, origin: from, "content-type": "application/x-www-form-urlencoded" },
+        body: Buffer.from(new URLSearchParams(fields).toString()),
+      });
+    const form = { path: "build.attempts", repo: "octo-org/widgets", value: "1", until: "" };
+    const preview = await post("/settings/preview", form);
+    assert.equal(preview.status, 200, said.join());
+    const draft = /name="draft" value="([^"]+)"/u.exec(String(preview.body))?.[1] ?? "";
+    const waiting = () =>
+      scratch.db.query<{ raw: string; signature: string }>(
+        "SELECT raw, signature FROM site_change",
+      );
+    // Any page in the same browser can send a form to this computer.
+    assert.equal(
+      (await post("/settings/confirm", { draft }, "http://foreign.example")).status,
+      400,
+    );
+    assert.equal((await waiting()).rows.length, 0);
+    assert.equal((await post("/settings/confirm", { draft })).status, 303);
+    const [row] = (await waiting()).rows;
+    assert.ok(row !== undefined);
+    const message = readMessage([publicKey], row.raw, row.signature, {
+      ...{ sites: [origin], now: new Date() },
+    });
+    assert.ok(message.ok);
+    assert.equal(message.message.account, "1001");
+    const history = await handle({ method: "GET", path: "/settings/history", headers: { cookie } });
+    assert.match(String(history.body), /Tries for each issue/u);
+
+    // With a login that can only read, the status is there and the settings are not.
+    const plain = siteWith(login);
+    const session = { cookie: await signIn(plain.handle) };
+    const ask = async (path: string) =>
+      (await plain.handle({ method: "GET", path, headers: session })).status;
+    assert.deepEqual([await ask("/"), await ask("/settings"), await ask("/")], [200, 404, 200]);
+    assert.deepEqual(
+      plain.said.filter((event) => event === "site.settings.unread"),
+      ["site.settings.unread"],
+    );
+  });
+
   it("is all that the status site on this computer needs", async () => {
     const config = parseConfig(
       minimal({
@@ -380,7 +553,7 @@ describe("the reader account", () => {
       },
     });
     const events: string[] = [];
-    const handle = composeLocalSite(config, runtime, (event) => events.push(event));
+    const handle = composeLocalSite(config, {}, runtime, (event) => events.push(event));
     const cookie = await signIn(handle);
     const answer = await handle({ method: "GET", path: "/", headers: { cookie } });
     assert.equal(answer.status, 200, events.join());

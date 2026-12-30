@@ -27,7 +27,8 @@ export type EffectSteps = Pick<
  * `EffectNotSentError` releases the key. An effect found `attempted` is
  * settled by the caller's probe, never by running the write again unprobed.
  * A ledger that may have forgotten writes (`looksFirst`) asks the probe also
- * when it has no row; a write without a probe then runs as usual.
+ * when it has no row, or one that says that nothing was sent yet; a write
+ * without a probe then runs as usual.
  */
 export async function runOnce<T>(
   ledger: EffectSteps,
@@ -38,7 +39,8 @@ export async function runOnce<T>(
   options: OnceOptions<T> = {},
 ): Promise<OnceResult<T>> {
   if (ledger.looksFirst === true && options.probe !== undefined) {
-    if ((await ledger.get(threadKey, kind, key)) === null && (await options.probe()).happened) {
+    const known = (await ledger.get(threadKey, kind, key))?.state ?? "reserved";
+    if (known === "reserved" && (await options.probe()).happened) {
       await ledger.confirm(threadKey, kind, key);
       return { ran: false, state: "confirmed" };
     }

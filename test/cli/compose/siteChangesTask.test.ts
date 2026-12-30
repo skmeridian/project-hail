@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { describe, it } from "node:test";
 
+import { siteChangeTasksOf } from "../../../src/cli/compose/scheduled.js";
 import { createSiteChangesTask } from "../../../src/cli/compose/siteChangesTask.js";
 import type { SiteChangesTaskDeps } from "../../../src/cli/compose/siteChangesTask.js";
 import { parseConfig } from "../../../src/config/parse.js";
@@ -36,9 +37,17 @@ function orderRow(n: number, number = 12, kind = "issue") {
   });
   return { id: idOf(n), raw, signature: signMessage(PRIVATE, raw), receivedAt: NOW };
 }
-function row(n: number, { repo = WIDGETS, revision = 0, path = "build.attempts" }: Told = {}) {
+function row(
+  n: number,
+  {
+    repo = WIDGETS,
+    revision = 0,
+    path = "build.attempts",
+    site = "https://site.example",
+  }: Told & { site?: string } = {},
+) {
   const raw = JSON.stringify({
-    ...{ schema: 1, site: "https://site.example", id: idOf(n), account: "1001" },
+    ...{ schema: 1, site, id: idOf(n), account: "1001" },
     ...{ at: NOW.toISOString(), revision },
     set: [{ repo, path, value: 1, until: null }],
   });
@@ -54,6 +63,7 @@ function world(rows: ReturnType<typeof row>[], patch: Partial<SiteChangesTaskDep
         url: "https://site.example/snapshot",
         readers: [{ accounts: ["1001"], repos: "all" }],
       },
+      local: { origin: "http://localhost:4300", readers: [{ accounts: ["1001"], repos: "all" }] },
       changes: { enabled: true, accounts: ["1001"], public_keys: [PUBLIC] },
     },
   });
@@ -105,6 +115,20 @@ function world(rows: ReturnType<typeof row>[], patch: Partial<SiteChangesTaskDep
 }
 
 describe("site.changes", () => {
+  it("runs for a website at Cloudflare and for one on this computer, and for none", () => {
+    const readers = [{ accounts: ["1001"], repos: "all" }];
+    const changes = { enabled: true, accounts: ["1001"], public_keys: [PUBLIC] };
+    const tasksWith = (site: Record<string, unknown>) =>
+      siteChangeTasksOf(
+        parseConfig(minimal({ website: { ...site, changes } })),
+        {} as Parameters<typeof siteChangeTasksOf>[1],
+        () => assert.fail("read"),
+      ).length;
+    const local = { local: { origin: "http://localhost:4300", readers } };
+    const push = { push: { url: "https://site.example/snapshot", readers } };
+    assert.deepEqual([local, push, {}].map(tasksWith), [1, 1, 0]);
+  });
+
   it("judges each change against the list as the one before it left it", async () => {
     const { run, ends, asked } = world([
       row(1),
@@ -128,6 +152,15 @@ describe("site.changes", () => {
     assert.deepEqual((await run()).counts, { applied: 1, refused: 0, waiting: 2 });
     assert.deepEqual(ends, ["3 applied"]);
     assert.equal(questions, 2);
+  });
+
+  it("reaches a change behind more unreadable ones than it settles in one run", async () => {
+    const stuck = Array.from({ length: 25 }, (_, at) => row(at + 1));
+    const { run } = world([...stuck, row(26, { repo: GADGETS })], {
+      permissionOf: ({ slug }) =>
+        slug === WIDGETS ? Promise.reject(new Error("gone")) : Promise.resolve("admin"),
+    });
+    assert.deepEqual((await run()).counts, { applied: 1, refused: 0, waiting: 25 });
   });
 
   it("moves an issue by the lasting id of its repository, and says why when it cannot", async () => {
@@ -182,5 +215,33 @@ describe("site.changes", () => {
     await run();
     assert.deepEqual(ends, ["1 signature", "2 path"]);
     assert.equal(JSON.stringify(log).includes("marked"), false);
+  });
+
+  it("accepts a message for either configured website origin", async () => {
+    for (const site of ["https://site.example", "http://localhost:4300"]) {
+      const { run, ends } = world([row(1, { site })]);
+      assert.deepEqual((await run()).counts, { applied: 1, refused: 0, waiting: 0 });
+      assert.deepEqual(ends, ["1 applied"]);
+    }
+  });
+
+  it("refuses an unconfigured website origin", async () => {
+    const { run, ends } = world([row(1, { site: "https://other.example" })]);
+    assert.deepEqual((await run()).counts, { applied: 0, refused: 1, waiting: 0 });
+    assert.deepEqual(ends, ["1 site"]);
+  });
+
+  it("refuses a message when neither website origin is configured", async () => {
+    const { run, ends } = world([row(1)], {
+      file: () => {
+        const raw = minimal({
+          repos: { [WIDGETS]: { mode: "shadow" } },
+          website: { changes: { enabled: true, accounts: ["1001"], public_keys: [PUBLIC] } },
+        });
+        return Promise.resolve({ raw, config: parseConfig(raw) });
+      },
+    });
+    assert.deepEqual((await run()).counts, { applied: 0, refused: 1, waiting: 0 });
+    assert.deepEqual(ends, ["1 site"]);
   });
 });

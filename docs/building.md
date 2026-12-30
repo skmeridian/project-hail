@@ -29,6 +29,8 @@ A maintainer puts the label `bot:build` on an issue. Nobody else can start a bui
 
 The text counts as it stood when the label was set. When somebody who is not a maintainer edits it afterwards, Hail waits until a maintainer takes the label off and sets it again, or the approved text is back.
 
+A maintainer who wants something else changes the title or the description: Hail then plans again. Comments are read when a plan is made. One that is written during or after that changes nothing by itself, unless it starts with one of the commands below.
+
 ## What happens
 
 1. **Waiting.** One build runs at a time in a repository, and at most `build.max_open_prs` pull requests of Hail are open. The order is: the top label, `P0` to `P3`, bugs, then the longest waiting.
@@ -67,6 +69,8 @@ Every stop leaves one comment on the issue with what stopped, why, and what you 
 ## When it is slow
 
 A look at an issue may start an agent, so it takes a turn among the reviews, fixes and builds. When one of those is running, a short look waits for it too, for example the one that says that somebody else changed the branch. Nothing is lost by that: each look reads everything anew. It is not a kind of job of its own, because a worker with `jobs.concurrency: 1`, which small machines need, would run it after the others all the same.
+
+A finished build that is on hold, or whose issue somebody marked "not now", still counts as one of `build.max_open_prs`. With as many of those as the limit, nothing new is built until a person changes one.
 
 ## When the pull request waits for you
 

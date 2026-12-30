@@ -9,6 +9,7 @@ import { wrongFact } from "../../../src/web/wire.js";
 import { minimal } from "../../config/fixtures.js";
 
 const NOW = new Date("2031-02-03T04:05:06.000Z");
+const readers = [{ accounts: ["1001"], repos: "all" }] as const;
 const ID = "123e4567-e89b-42d3-a456-426614174000";
 
 describe("website settings facts", () => {
@@ -48,6 +49,7 @@ describe("website settings facts", () => {
       },
     };
     const facts = siteFactsOf({
+      readers,
       raw,
       file: parseConfig(raw),
       tree,
@@ -85,6 +87,7 @@ describe("website settings facts", () => {
       ...{ state: "refused" as const, reason, received_at: NOW, settled_at: NOW },
     }));
     const facts = siteFactsOf({
+      readers,
       ...{ raw, file: parseConfig(raw), tree: { state: "none" }, rows, now: NOW },
     });
     assert.deepEqual(
@@ -103,7 +106,7 @@ describe("website settings facts", () => {
         : typeof value === "object" && value !== null
           ? Object.values(value).flatMap(textsOf)
           : [];
-    const facts = siteFactsOf({ raw, file, tree: { state: "none" }, rows: [], now: NOW });
+    const facts = siteFactsOf({ raw, file, readers, tree: { state: "none" }, rows: [], now: NOW });
     const own = new Set(textsOf({ ...facts, agents: [] }));
     const secret = textsOf([file.agents, file.forges, file.website]);
     assert.ok(secret.length > 5);
@@ -117,6 +120,7 @@ describe("website settings facts", () => {
   it("names the field that the website would not take", () => {
     const raw = minimal({ website: { changes: { enabled: true } } });
     const facts = siteFactsOf({
+      readers,
       ...{ raw, file: parseConfig(raw), tree: { state: "none" }, rows: [], now: NOW },
     });
     assert.equal(wrongFact({ ...facts, agents: [{ name: "a b", models: [] }] }), "agents.0.name");
@@ -134,7 +138,14 @@ describe("website settings facts", () => {
       },
     });
     const file = parseConfig(raw);
-    const refused = siteFactsOf({ raw, file, tree: { state: "unreadable" }, rows: [], now: NOW });
+    const refused = siteFactsOf({
+      raw,
+      file,
+      readers,
+      tree: { state: "unreadable" },
+      rows: [],
+      now: NOW,
+    });
     assert.equal(refused.state, "refused");
     assert.ok(refused.settings.every(({ source }) => source !== "website"));
     const largeRaw = minimal({
@@ -162,6 +173,7 @@ describe("website settings facts", () => {
     });
     const largeFile = parseConfig(largeRaw);
     const many = siteFactsOf({
+      readers,
       raw: largeRaw,
       file: largeFile,
       tree: { state: "none" },

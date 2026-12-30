@@ -202,7 +202,7 @@ const countRecord = (states: readonly string[]) =>
       }
     })
     .readonly();
-const listing = (states: readonly string[]) =>
+const listing = (kind: SnapshotEntry["kind"], states: readonly string[]) =>
   z
     .object({
       total: nonnegative,
@@ -220,6 +220,8 @@ const listing = (states: readonly string[]) =>
         context.addIssue({ code: "custom", path: ["total"], message: "total" });
       }
       value.entries.forEach((entry, index) => {
+        if (entry.kind !== kind)
+          context.addIssue({ code: "custom", path: ["entries", index, "kind"], message: "kind" });
         if (!states.includes(entry.state)) {
           context.addIssue({ code: "custom", path: ["entries", index, "state"], message: "state" });
         }
@@ -238,8 +240,8 @@ const snapshotSchema = z
       })
       .strict()
       .readonly(),
-    pullRequests: listing(STATUS_STATES),
-    issues: listing(ISSUE_STATUS_STATES),
+    pullRequests: listing("pull-request", STATUS_STATES),
+    issues: listing("issue", ISSUE_STATUS_STATES),
     /** Absent in the report of an older Hail. */
     health: healthSchema.nullable().default(null),
   })

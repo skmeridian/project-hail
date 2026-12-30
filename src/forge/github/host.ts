@@ -306,7 +306,8 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
         : {
             recentDeliveries: async (): Promise<readonly RecentDelivery[]> => {
               const page = await appApi.readCapped(
-                { method: "GET", path: "/app/hook/deliveries" },
+                // Only the App itself may ask this, not the token that reads.
+                { method: "GET", path: "/app/hook/deliveries", asWriter: true },
                 3,
               );
               return page.items.map(recentDelivery);

@@ -493,6 +493,7 @@ describe("status wire envelope", () => {
       changedEntry({ command: "x".repeat(401) }),
       changedEntry({ command: "bad\u200e" }),
       changedEntry({ kind: "other" }),
+      changedEntry({ kind: "issue" }),
       changedEntry({ shadow: "false" }),
       changedEntry({ waitsFor: 0 }),
       changedEntry({ pullRequest: 0 }),

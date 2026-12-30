@@ -2,7 +2,7 @@
   "item": "`hail site`",
   "level": "unit",
   "wired": "yes",
-  "date": "2026-12-29",
+  "date": "2026-12-30",
   "evidence": [
     "src/cli/compose/localSite.ts",
     "src/web/localServer.ts",
@@ -12,6 +12,6 @@
     "deploy/cloudflare/worker.ts",
     "test/cli/reader.dbtest.ts"
   ],
-  "limits": "Reads a real Postgres with the reader account in a test; GitHub is invented. The sign-in at the real GitHub, the unit on a host and a proxy in front have never been tried.",
+  "limits": "Reads a real Postgres with the reader account in a test; A change goes from the form to the stored row with the publisher account in a test. GitHub is invented. The sign-in at the real GitHub, the unit on a host and a proxy in front have never been tried.",
   "covers": ["command:site"]
 }

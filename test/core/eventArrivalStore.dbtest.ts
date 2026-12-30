@@ -19,6 +19,19 @@ beforeEach(async () => {
 });
 
 describe("Postgres event arrival store", () => {
+  it("keeps what a later look found when an earlier one ends after it", async () => {
+    const store = new PgEventArrivalStore(database.pool);
+    const good = { forgeId: "main", state: "ok", failed: 0, lost: 0, newestGoodAt: NOW } as const;
+    await store.write({ ...good, lookedAt: NOW });
+    const before = new Date(NOW.getTime() - 60_000);
+    await store.unread("main", before);
+    await store.write({ ...good, lookedAt: before, state: "failing", failed: 3 });
+    const { rows } = await database.pool.query(
+      "SELECT state, failed, looked_at FROM event_arrival",
+    );
+    assert.deepEqual(rows, [{ state: "ok", failed: 0, looked_at: NOW }]);
+  });
+
   it("upserts one latest row per forge and leaves newest_good_at on unread", async () => {
     const store = new PgEventArrivalStore(database.pool);
     await store.write({
@@ -40,7 +53,7 @@ describe("Postgres event arrival store", () => {
     });
     await store.write({
       forgeId: "main",
-      lookedAt: NOW,
+      lookedAt: new Date(NOW.getTime() + 120_000),
       state: "failing",
       failed: 1,
       lost: 0,

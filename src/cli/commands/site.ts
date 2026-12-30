@@ -38,12 +38,12 @@ export const siteCommand: Command = {
       return EXIT_FAILURE;
     }
     try {
-      const { config } = await loadConfig({
+      const { config, raw } = await loadConfig({
         env: context.env,
         files: context.files,
         ...(typeof configPath === "string" ? { path: configPath } : {}),
       });
-      await runSite(config, runtimeOf(context), {
+      await runSite(config, raw, runtimeOf(context), {
         host: typeof host === "string" ? host : DEFAULT_HOST,
         port,
       });

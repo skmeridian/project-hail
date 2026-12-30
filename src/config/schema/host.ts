@@ -205,6 +205,21 @@ export const retention = z
 /** Queue and worker settings. */
 export const jobs = z
   .strictObject({
+    /** How long work with no next human action may stay still before doctor alerts. `0`: off. */
+    stuck_after: z
+      .union([
+        z.literal(0),
+        z.literal("0"),
+        duration.refine((value) => {
+          const milliseconds = tryParseDuration(value);
+          return (
+            milliseconds !== null &&
+            milliseconds >= 60 * 60_000 &&
+            milliseconds <= 14 * 24 * 60 * 60_000
+          );
+        }, "must be from 1h to 14d, or 0"),
+      ])
+      .default("1d"),
     /** Heavy jobs one worker runs at a time: agent runs, security scans, measuring a change. */
     concurrency: positiveInt.default(2),
     /**

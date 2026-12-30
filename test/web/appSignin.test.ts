@@ -297,10 +297,14 @@ describe("the sign-in of a chat app", () => {
       const form = new URLSearchParams({
         ...{ grant_type: "refresh_token", refresh_token: token, client_id: clientId },
       });
-      return (await exchange(KEY, { form }, { now, useOnce })).status;
+      const { status, body } = await exchange(KEY, { form }, { now, useOnce });
+      if (status === 200) ids.add(payloadOf(String(body["refresh_token"]))["id"]);
+      return status;
     };
+    const ids = new Set<unknown>();
     assert.equal(await renew(refresh, later(DAY)), 200);
     assert.equal(await renew(refresh, later(DAY + 10 * MINUTE)), 200);
+    assert.equal(ids.size, 1, "asked twice, it is the same next token");
     assert.equal(await renew(refresh, later(DAY + 11 * MINUTE)), 400);
     const old = forged("hail-refresh-v1", { ...payloadOf(refresh), until: NOW.getTime() });
     assert.equal(await renew(old, NOW), 400);

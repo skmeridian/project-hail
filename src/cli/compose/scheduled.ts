@@ -137,8 +137,8 @@ export function siteChangeTasksOf(
   { db, forges }: TaskBase,
   file: SettingsFile | undefined,
 ): TickTask[] {
-  const { push, changes } = config.website ?? {};
-  if (file === undefined || push === undefined || changes?.enabled !== true) return [];
+  const { push, local, changes } = config.website ?? {};
+  if (file === undefined || (push ?? local) === undefined || changes?.enabled !== true) return [];
   if (changes.public_keys.length === 0) return [];
   return [
     createSiteChangesTask({

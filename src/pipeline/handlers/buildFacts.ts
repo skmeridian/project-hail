@@ -191,11 +191,8 @@ async function onDefaultBranch({ host, repo }: BuildScope, earlier: BuildItem): 
   // It ended without a pull request: there was nothing to do.
   if (earlier.pullNumber === null || earlier.pullState !== "merged") return true;
   const branch = await host.repo.defaultBranch(repo);
-  if (host.prs.mergedInto !== undefined)
-    return host.prs.mergedInto({ repo, number: earlier.pullNumber }, branch);
-  // The best a code host without that question can say: the branch moved since the part was built.
-  const tip = await host.repo.branchHead(repo, branch);
-  return tip !== null && tip !== earlier.result?.base;
+  // A branch that moved is no proof. A code host that cannot say so is not taken for a yes.
+  return (await host.prs.mergedInto?.({ repo, number: earlier.pullNumber }, branch)) ?? false;
 }
 
 /** The issue before this one in its split, and how far that is. */
@@ -231,8 +228,8 @@ async function parentFacts(
     before(scope, row),
   ]);
   const part = parentRow?.parts.find(({ issue }) => issue === row.issue);
-  if (parentRow?.state === "stopped") {
-    // Whatever ended the parent ended the opt-in that this part stands on.
+  /** Whatever ended the parent's opt-in ended the one that this part stands on. */
+  const nothingStands = (): ParentBuildFacts => {
     const nobody = { ok: true, value: { accountId: "", role: "none" } } as const;
     const no = { ok: true, value: false } as const;
     const known = { ok: true, value: "" } as const;
@@ -241,13 +238,19 @@ async function parentFacts(
       ...{ labels: unread, parentMarker: "", childCreatorId: known, childMarker: known },
       ...(waitsFor === undefined ? {} : { waitsFor }),
     };
-  }
+  };
+  if (parentRow?.state === "stopped") return nothingStands();
   if (parent === null || parentRow === null || part === undefined) return UNREAD_PARENT;
   const { facts, rank } = await issueFacts({
-    ...{ view: parent, row: null, roleOf, openPullRequest: unread, parent: null },
+    ...{ view: parent, row: parentRow, roleOf, openPullRequest: unread, parent: null },
     ...{ hailAccountIds: [], now: scope.now() },
     settings: { enabled: scope.build.enabled, label: scope.build.label },
   });
+  // The parent's own look ends the split for an edit by a stranger. Until then no part goes on either.
+  if (facts.labelOn.ok && facts.labelOn.value) {
+    if (!facts.optInHistory.ok) return UNREAD_PARENT;
+    if (facts.optInHistory.value.state === "needs-label") return nothingStands();
+  }
   const marker = partMarker(parentRow, part);
   return {
     ...{ parentOpen: facts.open, parentLabelOn: facts.labelOn, parentLabelBy: facts.appliedBy },

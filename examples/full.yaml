@@ -150,6 +150,7 @@ workspace:
 jobs:
   concurrency: 3
   max_heavy_jobs: 6
+  stuck_after: 1d
 
 # Rules this deployment adds on top of the built-in ones. Paths are relative to this file.
 policy:

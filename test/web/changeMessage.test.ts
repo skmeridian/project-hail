@@ -34,14 +34,14 @@ test("Ed25519 signs the fixed prefix and exact text, and accepts the second rota
   assert.equal(verifyMessage(second.publicKey, raw, signature), true);
   assert.deepEqual(
     readMessage([first.publicKey, second.publicKey], raw, signature, {
-      site: "https://site.example",
+      sites: ["https://site.example"],
       now,
     }),
     { ok: true, message: JSON.parse(raw) as unknown },
   );
   assert.equal(verifyMessage(second.publicKey, `${raw} `, signature), false);
   assert.equal(
-    readMessage([first.publicKey], raw, signature, { site: "https://site.example", now }).ok,
+    readMessage([first.publicKey], raw, signature, { sites: ["https://site.example"], now }).ok,
     false,
   );
   const noPrefix = sign(null, Buffer.from(raw), createPrivate(second.privateKey)).toString(
@@ -65,10 +65,10 @@ test("rejects signature, shape, site and both time bounds with closed reasons", 
   const key = pair();
   const check = (raw: string, at = now, site = "https://site.example") => {
     const signature = signMessage(key.privateKey, raw);
-    return readMessage([key.publicKey], raw, signature, { site, now: at });
+    return readMessage([key.publicKey], raw, signature, { sites: [site], now: at });
   };
   assert.deepEqual(
-    readMessage([key.publicKey], makeRaw(), "bad", { site: "https://site.example", now }),
+    readMessage([key.publicKey], makeRaw(), "bad", { sites: ["https://site.example"], now }),
     { ok: false, reason: "signature" },
   );
   assert.deepEqual(check("{}"), { ok: false, reason: "shape" });
@@ -88,7 +88,7 @@ test("enforces the byte, entry, value, depth, and strict field limits", () => {
   const check = (value: unknown) => {
     const raw = JSON.stringify(value);
     return readMessage([key.publicKey], raw, signMessage(key.privateKey, raw), {
-      site: "https://site.example",
+      sites: ["https://site.example"],
       now,
     });
   };
@@ -125,7 +125,7 @@ test("accepts an order message and rejects malformed order entries or both messa
   const check = (value: unknown) => {
     const raw = JSON.stringify(value);
     return readMessage([key.publicKey], raw, signMessage(key.privateKey, raw), {
-      site: "https://site.example",
+      sites: ["https://site.example"],
       now,
     });
   };

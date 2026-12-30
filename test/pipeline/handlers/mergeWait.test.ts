@@ -66,6 +66,7 @@ const CHANGES: readonly (readonly [string, string, (s: Waiting) => unknown])[] =
   ["a full stop", "no-consent", (s) => s.h.holds.place(s.key, "stop:9", "off by command", by)],
   ["the end of the opt-in", "no-consent", (s) => s.h.host.editPr(s.pr.ref, { labels: [] })],
   ["the kill switch", "kill-switch", (s) => (s.h.world.killSwitch = true)],
+  ["a person's not now", "not-now", (s) => s.h.mergeLine.given.set(s.key, null)],
   ["a check that turns red", "facts-changed", (s) => (s.h.world.checks = "red")],
   [
     "a review that asks for changes",

@@ -31,7 +31,7 @@ const PUBLIC = createPublicKey(
   .subarray(-32)
   .toString("base64url");
 const read = (raw: string, signature: string) =>
-  readMessage([`ed25519-public:${PUBLIC}`], raw, signature, { site: ORIGIN, now: NOW });
+  readMessage([`ed25519-public:${PUBLIC}`], raw, signature, { sites: [ORIGIN], now: NOW });
 
 const fact = (path: string, value: unknown, repo: string | null = null) => ({
   ...{ repo, path, value, source: "file" as const, by: null, at: null, until: null },
@@ -92,25 +92,19 @@ const snapshotWith = (order: SiteOrder | null = null): StatusSnapshot => {
 describe("the addresses for changing settings", () => {
   let kept: KeptChange[];
   let answer: KeepResult;
-  let used: Set<string>;
   let rows: KeptRow[];
   beforeEach(() => {
     kept = [];
     answer = "kept";
-    used = new Set();
     rows = [];
   });
   const call = (path: string, more: Partial<SettingCall> = {}) =>
     settingRoute(
       {
         ...{ origin: ORIGIN, secret: "an invented secret", key: KEY, log: () => undefined },
-        useOnce: (id) => {
-          const first = !used.has(id);
-          used.add(id);
-          return Promise.resolve({ first, usedAt: NOW.getTime() });
-        },
         keep: (change) => {
-          if (answer === "kept") kept.push(change);
+          // As every store does it: one id is kept once.
+          if (answer === "kept" && kept.every(({ id }) => id !== change.id)) kept.push(change);
           return Promise.resolve(answer);
         },
         history: () => Promise.resolve(rows),
@@ -398,12 +392,6 @@ describe("the addresses for changing settings", () => {
 });
 
 describe("changing a setting at the site with its store", () => {
-  const block = { total: 0, shown: 0, counts: {}, entries: [] };
-  const snapshot: StatusSnapshot = {
-    ...{ schema: 1, readAt: NOW, everySeconds: 60, worker: { state: "running", lastSign: NOW } },
-    ...{ pullRequests: block, issues: block, health: null },
-  };
-
   /** Signs an account in and hands in a report, all over the real addresses. */
   async function open(
     t: TestContext,
@@ -428,7 +416,7 @@ describe("changing a setting at the site with its store", () => {
     cookie = /__Host-hail=[^;]+/u.exec(back.headers.get("set-cookie") ?? "")?.[0] ?? "";
     const report = fitEnvelope(() => ({
       ...{ schema: 1, readAt: NOW, everySeconds: 60, changes: FACTS },
-      views: [{ readers: ["101"], snapshot }],
+      views: [{ readers: ["101"], snapshot: snapshotWith() }],
     }));
     const { time, signature } = signBody(
       "an invented push secret for local tests only",
@@ -451,7 +439,11 @@ describe("changing a setting at the site with its store", () => {
       );
     const change = async (): Promise<Response> => {
       const preview = await post("/settings/preview", FORM);
-      return await post("/settings/confirm", { draft: draftOf(await preview.text()) });
+      const draft = draftOf(await preview.text());
+      const first = await post("/settings/confirm", { draft });
+      // Pressed twice.
+      assert.equal((await post("/settings/confirm", { draft })).status, first.status);
+      return first;
     };
     return { store, send, change, signOut: () => (cookie = "") };
   }
@@ -462,6 +454,11 @@ describe("changing a setting at the site with its store", () => {
     assert.match(await (await send("GET", "/settings")).text(), /href="\/settings\/change\?path=/u);
     assert.match(await (await send("GET", "/settings/history")).text(), /Earlier changes/u);
     assert.equal((await send("POST", "/settings")).status, 405);
+    assert.equal((await send("DELETE", "/settings/place")).status, 405);
+    const place = new URLSearchParams({ repo: WIDGETS, kind: "issue", number: "12" });
+    const form = await send("GET", `/settings/place?${place.toString()}`);
+    assert.equal(form.status, 200);
+    assert.match(await form.text(), /<form method="post"/u);
     const large = "a".repeat(SETTING_MAX_BYTES + 1);
     assert.equal((await send("POST", "/settings/preview", {}, large)).status, 413);
     const sent = await change();

@@ -475,6 +475,29 @@ describe("a part of a split", () => {
     assert.equal(s.runs(), 0);
   });
 
+  it("stops when a stranger changed the parent's text, and goes on after a maintainer's edit", async () => {
+    const edited = (editor: string) => ({
+      body: known("Something else."),
+      bodyEdits: known({
+        edits: [{ editorId: known(editor), at: known("2026-01-01T00:00:00.000Z") }],
+        complete: true,
+        lastEditedAt: "2026-01-01T00:00:00.000Z",
+      }),
+    });
+    for (const [editor, reason] of [
+      ["u-bob", "build-parent-gone"],
+      ["u-mona", "build-planned"],
+    ] as const) {
+      const s = await split(1);
+      await s.look();
+      s.issue(12, edited(editor));
+      if (editor === "u-mona") s.answers(PLAN);
+      const look = await s.look(issueOf(s, 1));
+      assert.equal(look.reason, reason, editor);
+      assert.equal(s.runs(), editor === "u-bob" ? 0 : 1);
+    }
+  });
+
   it("without its row waits, also when somebody labels it", async () => {
     const s = await setup();
     s.issue(12, {

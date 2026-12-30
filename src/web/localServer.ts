@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Clock } from "../core/types.js";
 import type { SiteRequest, SiteResponse } from "./site.js";
+import { SETTING_MAX_BYTES } from "./settingRoutes.js";
 
 export interface LocalSiteServerDeps {
   readonly handle: (request: SiteRequest) => Promise<SiteResponse>;
@@ -9,6 +10,8 @@ export interface LocalSiteServerDeps {
   readonly origin: string;
   readonly log: (event: string, fields?: Readonly<Record<string, string | number>>) => void;
   readonly clock: Clock;
+  /** Whether pages here send forms with fields. Otherwise no request may have a body. */
+  readonly takesForms: boolean;
 }
 
 export interface LocalSiteServer {
@@ -19,9 +22,9 @@ export interface LocalSiteServer {
 const MAX_CONNECTIONS = 128;
 
 /**
- * Plain HTTP in front of the site handler. It reads no request body, because
- * no page sends one, and answers only for the host of its origin: a page of
- * another name that points at this computer gets nothing.
+ * Plain HTTP in front of the site handler. It answers only for the host of its
+ * origin: a page of another name that points at this computer gets nothing. A
+ * body is read only of a form, and only when some page sends one.
  */
 export function createLocalSiteServer(deps: LocalSiteServerDeps): LocalSiteServer {
   const expectedHost = new URL(deps.origin).host;
@@ -35,10 +38,15 @@ export function createLocalSiteServer(deps: LocalSiteServerDeps): LocalSiteServe
 
   const resultOf = async (req: IncomingMessage): Promise<SiteResponse> => {
     if (req.headers.host?.toLowerCase() !== expectedHost)
-      return { status: 421, headers: {}, body: "" };
+      return { status: 421, headers: { connection: "close" }, body: "" };
     const { "transfer-encoding": encoding, "content-length": length = "0" } = req.headers;
-    if (encoding !== undefined || length !== "0")
+    const most = deps.takesForms && req.method === "POST" ? SETTING_MAX_BYTES : 0;
+    // Node has refused a length that is no number, and hands on no more bytes than it says.
+    if (encoding !== undefined || Number(length) > most)
       return { status: 413, headers: { connection: "close" }, body: "" };
+    const parts: Buffer[] = [];
+    for await (const part of req) parts.push(part as Buffer);
+    const body = Buffer.concat(parts);
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(req.headers))
       if (typeof value === "string") headers[name] = value;
@@ -48,6 +56,7 @@ export function createLocalSiteServer(deps: LocalSiteServerDeps): LocalSiteServe
     headers["query"] = at < 0 ? "" : url.slice(at + 1);
     return deps.handle({
       ...{ method: req.method ?? "GET", path: at < 0 ? url : url.slice(0, at), headers },
+      ...(body.length === 0 ? {} : { body }),
     });
   };
 
