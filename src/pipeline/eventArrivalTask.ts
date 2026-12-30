@@ -1,13 +1,14 @@
 import type { Logger, TickTask } from "../core/types.js";
 import { judgeArrival } from "../core/eventArrival.js";
+import type { ArrivalResult } from "../core/eventArrival.js";
 import type { EventArrivalStore } from "../core/eventArrivalStore.js";
-import type { RecentDelivery } from "../forge/types/webhook.js";
+import type { RecentDeliveries } from "../forge/types/webhook.js";
 
 export const EVENT_ARRIVAL_TASK_ID = "events.arrival";
 export const EVENT_ARRIVAL_EVERY_MS = 15 * 60_000;
 
 export interface ArrivalSource {
-  recentDeliveries?(): Promise<readonly RecentDelivery[]>;
+  recentDeliveries?(): Promise<RecentDeliveries>;
 }
 
 export interface EventArrivalTaskDeps {
@@ -32,19 +33,19 @@ export function createEventArrivalTask(deps: EventArrivalTaskDeps): TickTask {
         if (signal.aborted) break;
         const lookedAt = clock.now();
         if (source.recentDeliveries === undefined) continue;
-        let deliveries: readonly RecentDelivery[];
-        let known: ReadonlySet<string>;
+        let result: ArrivalResult;
         try {
-          deliveries = await source.recentDeliveries();
-          const guids = [...new Set(deliveries.map(({ guid }) => guid))];
-          known = await deps.known(forgeId, guids);
+          const { items, cutOff } = await source.recentDeliveries();
+          const guids = [...new Set(items.map(({ guid }) => guid))];
+          const known = await deps.known(forgeId, guids);
+          result = judgeArrival({ deliveries: items, known, now: lookedAt });
+          if (cutOff && result.state === "quiet") throw new Error("only events too new to judge");
         } catch {
           await deps.store.unread(forgeId, lookedAt);
           unread += 1;
           deps.log.event(EVENT_ARRIVAL_TASK_ID, { forgeId, state: "unread", failed: 0, lost: 0 });
           continue;
         }
-        const result = judgeArrival({ deliveries, known, now: lookedAt });
         await deps.store.write({ forgeId, lookedAt, ...result });
         failed += result.failed;
         deps.log.event(EVENT_ARRIVAL_TASK_ID, {

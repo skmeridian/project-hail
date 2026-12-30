@@ -635,7 +635,7 @@ export function judgeEventArrivals(
         line(
           "arrival",
           "warning",
-          "it is not known whether events arrive: the code host could not be asked",
+          "it is not known whether events arrive: the code host could not be asked, or told only of events too new to judge",
           about,
         ),
       ];

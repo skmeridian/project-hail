@@ -453,11 +453,13 @@ export function eventArrivalTasksOf(config: HailConfig, { forges, db, log }: Tas
       forges: sources,
       known: async (forgeId, guids) => {
         if (guids.length === 0) return new Set<string>();
+        // Stored as the webhook names them: with the code host in front, unless it is the default one.
+        const prefix = forgeId === forges.defaultForgeId ? "" : `${forgeId}:`;
         const { rows } = await db.query<{ delivery_guid: string }>(
           `SELECT delivery_guid FROM delivery WHERE forge_id = $1 AND delivery_guid = ANY($2::text[])`,
-          [forgeId, guids],
+          [forgeId, guids.map((guid) => `${prefix}${guid}`)],
         );
-        return new Set(rows.map(({ delivery_guid }) => delivery_guid));
+        return new Set(rows.map(({ delivery_guid }) => delivery_guid.slice(prefix.length)));
       },
       store: new PgEventArrivalStore(db),
       log,

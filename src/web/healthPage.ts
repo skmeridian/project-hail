@@ -49,7 +49,7 @@ export function healthSentence(
   // A late report knows nothing of the time since, so nothing waited longer because of it.
   const last = lastReported(snapshot, pauses, late ? snapshot.readAt : now);
   if (!late) return last ?? "All is well.";
-  return `The report is overdue. ${last === null ? "Nothing was wrong in the last one." : `The last one said: ${last}`}`;
+  return `The report is overdue. ${last === null ? "The last one named nothing that is wrong now." : `The last one said: ${last}`}`;
 }
 
 /** The worst that a report says, or null when nothing is wrong. */

@@ -1,5 +1,9 @@
 # Working notes
 
+## 2026-12-30: Chat apps connect through exact addresses only
+
+- The return addresses of Gemini, and some of ChatGPT, contain a project or connector that anybody can make, so none of them is built in. The operator lists exact ones in `HAIL_WEBSITE_APP_ADDRESSES`; the log event `site.app.refused` names the address that an app asked for. Not yet seen with a real Gemini.
+
 ## 2026-12-30: Doctor alerts on work with no next step
 
 - New check `stuck` of `hail doctor`, also with `--quick`, so the watcher tells it. It counts what the status calls stuck, and what waits for nobody, once it is older than `jobs.stuck_after` (default `1d`). It leaves out: issues in the line, split issues, issues with a pull request, "not now", work with a stored later look, and repositories that are not live. At most five are named.

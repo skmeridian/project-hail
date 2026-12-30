@@ -28,6 +28,7 @@ export interface CloudflareEnv {
   readonly HAIL_WEBSITE_GITHUB_CLIENT_ID?: string;
   readonly HAIL_WEBSITE_GITHUB_CLIENT_SECRET?: string;
   readonly HAIL_WEBSITE_APPS?: string;
+  readonly HAIL_WEBSITE_APP_ADDRESSES?: string;
   readonly HAIL_WEBSITE_CHANGES?: string;
   readonly HAIL_WEBSITE_CHANGE_KEY?: string;
   readonly HAIL_ALERT_MAIL?: {

@@ -8,6 +8,7 @@ import {
   consentToken,
   exchange,
   issueCode,
+  listable,
   metadataOf,
   readAccess,
   readAuthorize,
@@ -50,6 +51,8 @@ export interface AppCall {
 export interface AppPorts {
   readonly origin: string;
   readonly secret: string;
+  /** The exact addresses that an answer may go to. */
+  readonly allowed: ReadonlySet<string>;
   readonly useOnce: UseOnce;
   /** What this account may read. `none`: there is no report. */
   readonly view: (
@@ -101,7 +104,8 @@ function pageOf(title: string, status: number, content: Parameters<typeof whole>
 function appName(returnTo: string): string {
   const { hostname } = new URL(returnTo);
   if (hostname.startsWith("claude.")) return "Claude";
-  return hostname === "chatgpt.com" ? "ChatGPT" : "Gemini";
+  if (hostname === "chatgpt.com") return "ChatGPT";
+  return hostname === "oauth-redirect.googleusercontent.com" ? "Gemini" : hostname;
 }
 
 async function authorize(ports: AppPorts, call: AppCall): Promise<AppReply> {
@@ -111,7 +115,7 @@ async function authorize(ports: AppPorts, call: AppCall): Promise<AppReply> {
     pageOf(
       "The app could not be connected",
       status,
-      html`<p>Start again in the app. Hail connects Claude, Gemini and ChatGPT.</p>`,
+      html`<p>Start again in the app. Hail connects only the apps that its operator allows.</p>`,
     );
   if (call.method === "POST") {
     if (call.headers["origin"] !== origin || session === null) return again(403);
@@ -127,7 +131,7 @@ async function authorize(ports: AppPorts, call: AppCall): Promise<AppReply> {
     return { status: 303, headers: { location: answerUrl(request, origin, answer) } };
   }
   const query = call.headers["query"] ?? "";
-  const read = readAuthorize(secret, new URLSearchParams(query), origin);
+  const read = readAuthorize(secret, new URLSearchParams(query), ports);
   if (read.kind === "refused") return again(400);
   if (read.kind === "redirect") return { status: 302, headers: { location: read.to } };
   if (session === null) return { status: 302, signIn: `/authorize?${query}` };
@@ -149,7 +153,7 @@ async function authorize(ports: AppPorts, call: AppCall): Promise<AppReply> {
         requests stand. It can change nothing.
       </p>
       <p>Go on only if you started this in ${app} just now.</p>
-      <dl>${row("Your account", account)}${row("Goes to", new URL(request.returnTo).hostname)}</dl>
+      <dl>${row("Your account", account)}${row("Goes to", request.returnTo)}</dl>
       <form method="post" action="/authorize">
         <input type="hidden" name="consent" value="${consent}" />
         <button name="decision" value="allow">Allow</button>
@@ -187,6 +191,14 @@ async function answer(ports: AppPorts, call: AppCall): Promise<AppReply> {
   return body === undefined ? { status } : json(status, body);
 }
 
+/** The address that an operator may want to list, so that nobody has to guess it. */
+function refusedAddress(wish: unknown): Readonly<Record<string, string>> | undefined {
+  if (typeof wish !== "object" || wish === null || !("redirect_uris" in wish)) return undefined;
+  const { redirect_uris: returns } = wish;
+  const address = Array.isArray(returns) ? returns.slice(0, 5).find(listable) : undefined;
+  return address === undefined ? undefined : { address };
+}
+
 /** Answers a call to one of {@link APP_ROUTES}, whose method was checked before. */
 export async function appRoute(ports: AppPorts, call: AppCall): Promise<AppReply> {
   const { path, body, headers, now } = call;
@@ -194,8 +206,10 @@ export async function appRoute(ports: AppPorts, call: AppCall): Promise<AppReply
   if (path === "/authorize") return authorize(ports, call);
   if (path === "/mcp") return answer(ports, call);
   if (path === "/register") {
-    const reply = registerApp(ports.secret, parsed(body), now);
-    ports.log(reply.status === 201 ? "site.app.registered" : "site.app.refused");
+    const wish = parsed(body);
+    const reply = registerApp(ports.secret, wish, { now, allowed: ports.allowed });
+    if (reply.status === 201) ports.log("site.app.registered");
+    else ports.log("site.app.refused", refusedAddress(wish));
     return json(reply.status, reply.body);
   }
   if (path === "/token") {

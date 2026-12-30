@@ -101,7 +101,7 @@ describe("health page", () => {
     const at = (minutes: number, snapshot = base): string =>
       words(healthPage(snapshot, { now: new Date(NOW.getTime() + minutes * 60_000) }));
     assert.match(at(10), /All is well\./u);
-    assert.match(at(11), /The report is overdue\. Nothing was wrong in the last one\./u);
+    assert.match(at(11), /The report is overdue\. The last one named nothing that is wrong now\./u);
     assert.doesNotMatch(at(11), /All is well/u);
     const stopped = { ...base, worker: { state: "stopped", lastSign: null } } as const;
     assert.match(
@@ -110,7 +110,7 @@ describe("health page", () => {
     );
     const oldestDue = { job: "event", since: new Date(NOW.getTime() - 25 * 60_000) } as const;
     const waiting = { ...base, health: { pauses: [], mergingStopped: false, oldestDue } };
-    assert.match(at(11, waiting), /Nothing was wrong in the last one/u);
+    assert.match(at(11, waiting), /The last one named nothing that is wrong now/u);
     assert.match(at(61), /How things stand now is not known\. Reported 1 h 1 min ago/u);
     assert.doesNotMatch(at(61), /Hail is running|Merging|Pauses|Waiting longest/u);
   });

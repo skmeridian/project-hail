@@ -72,27 +72,35 @@ function open(
   return right ? payload : null;
 }
 
-const GOOGLE = new Set([
-  "oauth-redirect.googleusercontent.com",
-  "oauth-redirect-sandbox.googleusercontent.com",
-  "oauth-redirect-test.googleusercontent.com",
-]);
+/**
+ * Addresses that belong to one app only. Those of Gemini, and others of ChatGPT, name a project or
+ * a connector that anybody can make, so an operator adds the exact ones of their own.
+ */
+const BUILT_IN = [
+  "https://claude.ai/api/mcp/auth_callback",
+  "https://claude.com/api/mcp/auth_callback",
+  "https://chatgpt.com/connector_platform_oauth_redirect",
+];
 
-/** Where an answer may go: the addresses of Claude, Gemini and ChatGPT, in their plain form only. */
-export function knownReturnAddress(address: unknown): address is string {
-  if (!isText(address) || !URL.canParse(address)) return false;
+/** A plain address: no port, person, question or mark, and no other way to write the same. */
+function isPlain(address: unknown): address is string {
+  if (!isText(address) || address.length > 300 || !URL.canParse(address)) return false;
   const { hostname, pathname } = new URL(address);
-  // No port, person, question or mark, and no other way to write the same.
-  if (address !== `https://${hostname}${pathname}`) return false;
-  if (hostname === "claude.ai" || hostname === "claude.com")
-    return pathname === "/api/mcp/auth_callback";
-  if (hostname === "chatgpt.com")
-    return (
-      pathname === "/connector_platform_oauth_redirect" ||
-      /^\/connector\/oauth\/[A-Za-z0-9_-]{1,128}$/u.test(pathname)
-    );
-  return GOOGLE.has(hostname) && /^\/[ra]\/[A-Za-z0-9_.-]{1,128}$/u.test(pathname);
+  return /^[a-z0-9.-]+$/u.test(hostname) && address === `https://${hostname}${pathname}`;
 }
+
+/** Where an answer may go: the built-in addresses and those that the operator lists, or null when one of these is not plain. */
+export function returnAddresses(listed = ""): ReadonlySet<string> | null {
+  const own = listed.split(/[\s,]+/u).filter((address) => address !== "");
+  return own.every(isPlain) ? new Set([...BUILT_IN, ...own]) : null;
+}
+
+/** An address of Gemini or ChatGPT that the operator may want to list. Safe to log: it holds no secret. */
+export const listable = (address: unknown): address is string =>
+  isPlain(address) &&
+  /^https:\/\/(?:oauth-redirect\.googleusercontent\.com\/[ra]|chatgpt\.com\/connector\/oauth)\/[A-Za-z0-9_.-]{1,128}$/u.test(
+    address,
+  );
 
 export interface OAuthReply {
   readonly status: number;
@@ -101,10 +109,7 @@ export interface OAuthReply {
 const fail = (error: string, status = 400): OAuthReply => ({ status, body: { error } });
 
 const isReturns = (value: unknown): value is string[] =>
-  Array.isArray(value) &&
-  value.length >= 1 &&
-  value.length <= 5 &&
-  value.every((address) => knownReturnAddress(address));
+  Array.isArray(value) && value.length >= 1 && value.length <= 5 && value.every(isPlain);
 
 const APP: Shape = {
   returns: isReturns,
@@ -119,12 +124,17 @@ function appOf(secret: string, clientId: string | null) {
 }
 
 /** Registers an app (RFC 7591). The name it gives itself is not kept: nobody could check it. */
-export function registerApp(secret: string, body: unknown, now: Date): OAuthReply {
+export function registerApp(
+  secret: string,
+  body: unknown,
+  { now, allowed }: { readonly now: Date; readonly allowed: ReadonlySet<string> },
+): OAuthReply {
   if (typeof body !== "object" || body === null) return fail("invalid_client_metadata");
   // Everything else that an app says about itself is ignored, as the standard asks.
   const { redirect_uris: returns, token_endpoint_auth_method: method = "client_secret_basic" } =
     body as Record<string, unknown>;
-  if (!isReturns(returns)) return fail("invalid_redirect_uri");
+  if (!isReturns(returns) || !returns.every((address) => allowed.has(address)))
+    return fail("invalid_redirect_uri");
   if (!isText(method) || !METHODS.includes(method)) return fail("invalid_client_metadata");
   const clientId = sign(secret, "hail-app-v1", { returns, method, at: now.getTime() });
   return {
@@ -160,14 +170,16 @@ export type AuthorizeReading =
 export function readAuthorize(
   secret: string,
   query: URLSearchParams,
-  origin: string,
+  { origin, allowed }: { readonly origin: string; readonly allowed: ReadonlySet<string> },
 ): AuthorizeReading {
   const keys = [...query.keys()];
   if (new Set(keys).size !== keys.length) return { kind: "refused" };
   const app = appOf(secret, query.get("client_id"));
   const returnTo = query.get("redirect_uri") ?? "";
   const state = query.get("state") ?? "";
-  if (app?.returns.includes(returnTo) !== true) return { kind: "refused" };
+  // Asked again: the operator may have taken the address off the list since.
+  if (app?.returns.includes(returnTo) !== true || !allowed.has(returnTo))
+    return { kind: "refused" };
   if (state.length > MAX_STATE || !/^[\x20-\x7e]*$/u.test(state)) return { kind: "refused" };
   const back = (error: string) =>
     ({ kind: "redirect", to: answerUrl({ returnTo, state }, origin, { error }) }) as const;
@@ -192,7 +204,7 @@ export function answerUrl(
   return url.href;
 }
 
-const REQUEST: Shape = { returnTo: knownReturnAddress, challenge: isHash, state: isText };
+const REQUEST: Shape = { returnTo: isPlain, challenge: isHash, state: isText };
 const CONSENT: Shape = {
   ...REQUEST,
   ...{ clientId: isText, account: isAccount, browser: isHash, until: isTime },
@@ -223,7 +235,7 @@ export function readConsent(
 }
 
 const GRANT: Shape = { client: isHash, account: isAccount, until: isTime };
-const CODE: Shape = { ...GRANT, returnTo: knownReturnAddress, challenge: isHash, id: isHash };
+const CODE: Shape = { ...GRANT, returnTo: isPlain, challenge: isHash, id: isHash };
 const REFRESH: Shape = { ...GRANT, id: isHash };
 
 /** The code that the app exchanges for its tokens. Good for a minute and once. */
