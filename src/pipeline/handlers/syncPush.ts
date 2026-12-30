@@ -22,6 +22,7 @@ import {
   UPDATE_PUSH_EFFECT,
 } from "./fixAuthor.js";
 import { describeHolds, holdsInForce } from "./holds.js";
+import { NOT_NOW_REASON } from "./mergeTurn.js";
 import { agentStepDeps } from "./ports.js";
 import { PUSH_NOT_SENT, notePushOutcome, pushUnlessStopped } from "./pushLeave.js";
 import { refusedPush } from "./remoteRefused.js";
@@ -162,8 +163,8 @@ export async function onHold(
 }
 
 /**
- * The stop for a pull request nothing may be merged into now, or null: one on
- * hold, one whose own branch others work from, or part of a stack. `pull`
+ * The end for a pull request nothing may be merged into now, or null: one on
+ * hold, one that a person marked "not now", one whose own branch others work from, or part of a stack. `pull`
  * must have been read just now; ask before any work and again before the push.
  *
  * Invariant: whatever cannot be read throws, so nothing is pushed on a guess.
@@ -174,6 +175,17 @@ export async function barred(
 ): Promise<OutcomeWithFollowUps | null> {
   const held = await onHold(update, pull);
   if (held !== null) return held;
+  const { kit, ctx, threadKey, headSha } = update;
+  if ((await kit.mergeStep.mergeLine?.notNow(threadKey)) === true) {
+    // The gate says so on its own look, and waits there until the order changes.
+    ctx.log.event(UPDATE_SKIPPED_EVENT, { reason: NOT_NOW_REASON, head: headSha });
+    return {
+      kind: "done",
+      reason: NOT_NOW_REASON,
+      summary: "a person said not now; nothing was pushed",
+      followUps: [stepJob("run.merge", threadKey, headSha)],
+    };
+  }
   const shared = await sharedHead(update.target, pull);
   if (shared !== null) return stop(update, SHARED_BRANCH, shared);
   const how = await stackOf(update, pull);

@@ -56,6 +56,16 @@ export function mergeLineSuite(
     assert.deepEqual(await keys(line, B), [A], "it is at the end and not in front again");
   });
 
+  it('keeps "not now" on one that held the others back too long', async () => {
+    const line = make();
+    await line.join(A, at());
+    await line.join(B, at());
+    await give(line, A, null);
+    const seen = (await line.join(B, at())).find(({ threadKey }) => threadKey === A);
+    assert.ok(seen !== undefined && (await line.drop(B, seen, true)));
+    assert.equal(await line.notNow(A), true);
+  });
+
   it("forgets the files of one that got a new commit, and not its place", async () => {
     const line = make();
     await line.join(A, at(["a.ts"]));

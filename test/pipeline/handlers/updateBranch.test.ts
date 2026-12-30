@@ -252,6 +252,21 @@ test("reads consent, ownership and the head again before the push", async (t) =>
     await goesBack(w, "hold", ["run.notice"]);
     assert.deepEqual(w.sync.calls, []);
   });
+  await t.test("a person says not now during the merge, or it cannot be read", async () => {
+    const w = behind();
+    w.sync.onMerged = () => void w.harness.mergeLine.given.set(THREAD, null);
+    await goesBack(w, "not-now", ["run.merge"]);
+    const before = behind();
+    before.harness.mergeLine.given.set(THREAD, null);
+    await goesBack(before, "not-now", ["run.merge"]);
+    assert.deepEqual(before.sync.calls, [], "no work begins");
+    const unread = behind();
+    unread.sync.onMerged = () => {
+      unread.harness.mergeLine.notNow = () => Promise.reject(new TransientError("invented"));
+    };
+    await assert.rejects(run(unread));
+    assert.deepEqual(pushes(unread), []);
+  });
   await t.test("a hold placed during the merge", async () => {
     const w = behind();
     w.sync.onMerged = hold(w);
