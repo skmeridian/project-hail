@@ -256,7 +256,8 @@ describe("the addresses of chat apps", () => {
 
   it("shows the whole address that the answer goes to", async () => {
     const { page } = await world().connect();
-    assert.ok(String(page.body).includes(RETURN));
+    const texts = String(page.body).split(/[<>]/u);
+    assert.ok(texts.some((text) => text === RETURN));
   });
 
   it("logs the refused address of a known vendor only, so that the operator can list it", async () => {
