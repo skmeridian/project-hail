@@ -131,7 +131,7 @@ A required rule **fails closed**. If Hail cannot read what the rule needs (the l
 - `approvals` (default `1`): Approvals of the current commit needed when such a file changed. Who counts is the same as for `human-approvals`.
 - `check` (default `none`): Exact name of the repository's check that makes the pictures or the clip. Nobody is asked before it succeeded.
 
-What only an eye can judge: pictures, clips, a design. Hail looks at nothing itself. With `check`, it waits until the repository's own check has made the pictures for this commit, and then asks for the approval; the message names that check, and the files. A check that failed or was left out holds the pull request, because there is nothing to look at. An approval counts for one commit only: after any new commit somebody approves again, also when it did not touch such a file.
+What only an eye can judge: pictures, clips, a design. Hail looks at nothing itself. With `check`, it waits until the repository's own check has made the pictures for this commit, and then asks for the approval; the message names that check, and the files. A check that failed or was left out holds the pull request, because there is nothing to look at. An approval of the same commit that somebody gave before the check had finished counts too, so approve only after you have looked at the result. An approval counts for one commit only: after any new commit somebody approves again, also when it did not touch such a file.
 
 ### `lockfile-only-change`
 
