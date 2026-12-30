@@ -65,7 +65,7 @@ export interface FakeGitHubWorld {
   ): Received | undefined | Promise<Received | undefined>;
   /** When true, `git receive-pack` is served. Absent or false: a push is refused with 403. */
   readonly acceptPush?: boolean | undefined;
-  /** Called when a `git receive-pack` process has exited. Absent on a read-only host. */
+  /** Called when a `git receive-pack` process has exited, before its answer goes out. Absent on a read-only host. */
   onGitWrite?(): void;
 }
 
@@ -105,8 +105,17 @@ function gitHttp(
   );
   git.stdin.on("error", () => undefined);
   git.stdin.end(input);
-  git.stdout.pipe(response);
-  git.on("close", () => done?.());
+  if (done === undefined) {
+    git.stdout.pipe(response);
+    return;
+  }
+  // The answer waits, so that whoever pushed cannot go on before the host has acted on the push.
+  const output: Buffer[] = [];
+  git.stdout.on("data", (chunk: Buffer) => output.push(chunk));
+  git.on("close", () => {
+    done();
+    response.end(Buffer.concat(output));
+  });
 }
 
 /** The password of a Basic `authorization` header. */
