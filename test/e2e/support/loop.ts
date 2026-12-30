@@ -67,6 +67,8 @@ export class Loop {
       readonly localReviewer?: boolean;
       /** The `budgets.limits` section. */
       readonly limits?: readonly Readonly<Record<string, unknown>>[];
+      /** The `website` section. */
+      readonly website?: Readonly<Record<string, unknown>>;
     } = {},
   ): Promise<Loop> {
     const loop = new Loop();
@@ -120,6 +122,7 @@ export class Loop {
             : { type: "status-check", check: "second-opinion", source: "app:4343" },
       },
       ...(options.limits === undefined ? {} : { budgets: { limits: options.limits } }),
+      ...(options.website === undefined ? {} : { website: options.website }),
       workspace: { ...workspace, accept_detection_only: true },
       defaults: {
         trust: { maintainers: [{ id: "101", login: "alice" }] },
@@ -161,7 +164,11 @@ export class Loop {
       cwd: REPO,
       env: {
         ...process.env,
-        ...{ HAIL_BOT_CREDENTIAL: CREDENTIAL, HAIL_DATABASE_URL: testDatabaseUrl() },
+        ...{
+          HAIL_BOT_CREDENTIAL: CREDENTIAL,
+          HAIL_WEBHOOK_SECRET: "invented-webhook-secret-value",
+          HAIL_DATABASE_URL: testDatabaseUrl(),
+        },
         ...{ HAIL_CONFIG_FILE: this.configFile },
       },
       stdio: ["ignore", "pipe", "pipe"],

@@ -21,6 +21,7 @@ import { reportCommand } from "./commands/report.js";
 import { statusCommand } from "./commands/status.js";
 import { publishStatusCommand } from "./commands/publishStatus.js";
 import { configCheckCommand } from "./commands/configCheck.js";
+import { configResetWebsiteCommand } from "./commands/configSite.js";
 import { gcCommand } from "./commands/gc.js";
 import {
   killSwitchOffCommand,
@@ -44,6 +45,7 @@ export type { CliContext } from "./commands.js";
 /** Every command `hail` has. A command is added here in the pull request that makes it work. */
 export const COMMANDS: readonly Command[] = [
   configCheckCommand,
+  configResetWebsiteCommand,
   doctorCommand,
   reportCommand,
   migrateCommand,

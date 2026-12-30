@@ -2,7 +2,6 @@ import path from "node:path";
 
 import { startWarnings } from "../../config/check.js";
 import { ConfigError, formatIssues } from "../../config/errors.js";
-import { loadConfig } from "../../config/load.js";
 import { agentWorkerAdvice, stagesOf } from "../../config/stages.js";
 import type { JobNeed } from "../../core/types.js";
 import { tryParseDuration } from "../../util/duration.js";
@@ -10,6 +9,7 @@ import { SecretError } from "../../secrets/index.js";
 import type { CliContext, Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
 import { composeWorker } from "../compose/root.js";
+import { loadSiteConfig } from "../compose/siteConfig.js";
 import { ComposeError } from "../compose/runtime.js";
 import type { HostRuntime } from "../compose/runtime.js";
 import { describeFailure } from "./migrate.js";
@@ -142,24 +142,34 @@ export const workerCommand: Command = {
     const configPath = args.flags["config"];
     const schema = args.flags["schema"];
     try {
-      const { config, origin } = await loadConfig({
-        env: context.env,
-        files: context.files,
+      const loaded = await loadSiteConfig(runtimeOf(context), {
         ...(typeof configPath === "string" ? { path: configPath } : {}),
+        ...(typeof schema === "string" ? { schema } : {}),
       });
-      const capabilities = CAPABILITIES[String(args.flags["capabilities"] ?? "short")] ?? [];
+      const { config, origin } = loaded;
+      const wanted = CAPABILITIES[String(args.flags["capabilities"] ?? "short")] ?? [];
+      const refused = loaded.state === "refused";
+      // With the file alone an agent could cost more, or ask a person less, than somebody has set.
+      const capabilities = refused ? wanted.filter((need) => need !== "agent") : wanted;
+      if (refused) {
+        context.stderr(
+          "hail: WARNING: changes made on the website do not fit, so this worker starts no agent. " +
+            "Run hail config check --stored\n",
+        );
+      }
       const worker = await composeWorker(config, runtimeOf(context), {
         mode,
         capabilities: new Set(capabilities),
         version: context.version,
         warn: context.stderr,
         configOrigin: origin,
+        site: loaded,
         ...(origin.kind === "file" ? { configDir: path.dirname(path.resolve(origin.path)) } : {}),
         ...(typeof schema === "string" ? { schema } : {}),
         ...(limitMs === undefined ? {} : { timeLimit: { startedAt: context.startedAt, limitMs } }),
         ...metricsPort,
       });
-      if (!capabilities.includes("agent")) {
+      if (!wanted.includes("agent")) {
         for (const advice of agentWorkerAdvice(Object.values(config.repos).map(stagesOf))) {
           context.stderr(`hail: WARNING: this worker takes no agent jobs. ${advice}\n`);
         }

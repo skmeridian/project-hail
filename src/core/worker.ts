@@ -145,6 +145,8 @@ export interface WorkerDeps {
   readonly claimLimits?: SharedClaimLimits;
   /** Polled before every claim; true stops claiming. See `ClaimLoopDeps.drainRequested`. */
   readonly drainRequested?: () => boolean | Promise<boolean>;
+  /** See `ClaimLoopDeps.siteSettingsChanged`. */
+  readonly siteSettingsChanged?: () => Promise<boolean>;
   /** Counts retries per `(thread, head, step)`; see `RetryBudgetStore`. */
   readonly retryBudget?: RetryBudgetStore;
   /** Reads a thread's head from the host's snapshot, for the retry scope. */
@@ -450,6 +452,9 @@ export async function startWorker(deps: WorkerDeps, options: WorkerOptions): Pro
       ...(deps.holdLongClaims === undefined ? {} : { holdLongClaims: deps.holdLongClaims }),
       ...(deps.excludeKinds === undefined ? {} : { excludeKinds: deps.excludeKinds }),
       ...(deps.drainRequested === undefined ? {} : { drainRequested: deps.drainRequested }),
+      ...(deps.siteSettingsChanged === undefined
+        ? {}
+        : { siteSettingsChanged: deps.siteSettingsChanged }),
     },
     {
       mode: options.mode,

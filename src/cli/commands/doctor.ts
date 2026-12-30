@@ -11,6 +11,7 @@ import { routeRepo } from "../../config/resolve.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db, SqlParam } from "../../core/db.js";
 import { systemMemoryProbe } from "../../core/memoryProbe.js";
+import { readSiteTree } from "../../core/siteTree.js";
 import { schemaStatus } from "../../core/migrate.js";
 import { PgResourceStore } from "../../core/resourcesPg.js";
 import type { Queryable } from "../../core/resourcesPg.js";
@@ -68,6 +69,7 @@ import {
   readPausedRoles,
 } from "../doctorRead.js";
 import { fileSecrets, inspectFile } from "../doctorFiles.js";
+import { layer } from "../compose/siteConfig.js";
 import { SCHEMA } from "./breaker.js";
 import { ENV_DATABASE_URL } from "./migrate.js";
 
@@ -177,6 +179,17 @@ export function installation(
     return clock.rows[0]?.at ?? context.clock.now();
   };
 
+  /** The rest is checked against the file, which is there also when the database is not. */
+  const websiteChanges = async (raw: unknown): Promise<"fit" | "refused" | "unread"> => {
+    if (loaded?.website?.changes?.enabled !== true) return "fit";
+    try {
+      const read = await readSiteTree(await open());
+      return layer(raw, read, context.clock.now()).state === "refused" ? "refused" : "fit";
+    } catch {
+      return "unread";
+    }
+  };
+
   const ports: DoctorPorts = {
     async config() {
       try {
@@ -196,10 +209,12 @@ export function installation(
           loadedFrom.origin.kind === "file"
             ? path.dirname(path.resolve(loadedFrom.origin.path))
             : ".";
+        const website = await websiteChanges(loadedFrom.raw);
         return {
           state: "loaded",
           warnings: check.warnings.length,
           stopsWorker: check.startProblems.length > 0,
+          ...(website === "fit" ? {} : { website }),
         };
       } catch (error) {
         if (error instanceof ConfigError) return { state: "invalid" };

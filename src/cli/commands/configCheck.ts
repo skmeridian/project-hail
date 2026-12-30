@@ -19,6 +19,7 @@ import type { MachineFindings } from "../compose/machineCheck.js";
 import { formatOnline, onlineFindings } from "../compose/onlineCheck.js";
 import type { OnlineFindings } from "../compose/onlineCheck.js";
 import { staffingOf } from "../compose/staffing.js";
+import { checkStored } from "./configSite.js";
 import { reportFailure } from "./worker.js";
 
 /**
@@ -92,6 +93,12 @@ export const configCheckCommand: Command = {
   flags: [
     { name: "strict", kind: "boolean", help: "Exit 1 when there are warnings" },
     {
+      name: "stored",
+      kind: "boolean",
+      help: "Show only the settings that were changed on the website. Needs the database",
+    },
+    { name: "schema", kind: "value", placeholder: "<name>", help: "Postgres schema, for --stored" },
+    {
       name: "online",
       kind: "boolean",
       help: "Also ask the code hosts whether Hail could work there (reads only, with the configured credentials)",
@@ -103,6 +110,13 @@ export const configCheckCommand: Command = {
     },
   ],
   run: async (context, args) => {
+    if (args.flags["stored"] === true) {
+      const [file, schema] = [args.positionals["file"], args.flags["schema"]];
+      return checkStored(context, {
+        ...(file === undefined ? {} : { path: file }),
+        ...(typeof schema === "string" ? { schema } : {}),
+      });
+    }
     let source: Awaited<ReturnType<typeof readSource>>;
     try {
       source = await readSource(context, args.positionals["file"]);

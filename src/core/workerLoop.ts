@@ -29,6 +29,8 @@ export interface LongLoad {
 
 /** How long after its start a heavy job counts as still growing towards its full memory use. */
 export const LONG_START_WINDOW_MS = 60_000;
+/** How often a running process looks whether other settings count now. */
+export const SITE_SETTINGS_LOOK_MS = 15_000;
 
 /** Everything the claim loop needs, injected so it runs without a database or an agent. */
 export interface ClaimLoopDeps {
@@ -52,6 +54,11 @@ export interface ClaimLoopDeps {
    * reaches any host). An unreadable request is treated as absent.
    */
   drainRequested?(): boolean | Promise<boolean>;
+  /**
+   * Whether other settings count now; asked in `loop` only. `true` closes the
+   * long lane, and when no long job runs any more the worker drains. Must not throw.
+   */
+  siteSettingsChanged?(): Promise<boolean>;
   /** Called when a place was free and nothing was claimed, to say why; see `createUnclaimedLog`. */
   noteUnclaimed?(look: ClaimLook): Promise<void>;
   readonly clock: Clock;
@@ -148,6 +155,8 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
   let wake: (() => void) | null = null;
   let lastCaps = CONSERVATIVE_CAPS;
   let heldFor: string | null = null;
+  let siteChanged = false;
+  let siteLookAt = 0;
 
   /** Waits one poll, or less when a job ends or a stop arrives. */
   const wait = async (): Promise<void> => {
@@ -210,6 +219,7 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
 
   /** Why long kinds stay in the queue for now, or null when they may be claimed. */
   const longLaneClosed = (cap: number | null): HeavyClosed | null => {
+    if (siteChanged) return "site_changed";
     if (cap === 0) return "worker_paused";
     if (cap !== null && longStarts.size >= cap) return "worker_limit";
     let hold: ClaimHold = { hold: false };
@@ -241,6 +251,15 @@ export function startClaimLoop(deps: ClaimLoopDeps, options: ClaimLoopOptions): 
   const loop = async (): Promise<ClaimLoopEnd> => {
     for (;;) {
       if (stopped) return "stopped";
+      if (
+        mode === "loop" &&
+        deps.siteSettingsChanged !== undefined &&
+        clock.now().getTime() >= siteLookAt
+      ) {
+        siteLookAt = clock.now().getTime() + SITE_SETTINGS_LOOK_MS;
+        siteChanged = await deps.siteSettingsChanged();
+      }
+      if (siteChanged && longStarts.size === 0) draining = true;
       if (options.claimUntil !== undefined && clock.now() >= options.claimUntil) {
         return "deadline";
       }

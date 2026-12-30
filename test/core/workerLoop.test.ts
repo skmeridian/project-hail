@@ -128,6 +128,47 @@ describe("claim loop modes", () => {
     await r.finish("1");
     assert.deepEqual(await r.loop.done, { end: "stopped", claimed: 1 });
   });
+
+  it("loop: closes the long lane for changed settings, keeps short work, then drains", async () => {
+    let changed = false;
+    const r = rig(
+      "loop",
+      [claimedJob("1", "run.scan"), claimedJob("2", "run.scan"), claimedJob("3", "comment")],
+      { siteSettingsChanged: () => Promise.resolve(changed) },
+      { total: null, long: 1 },
+    );
+    await flush();
+    assert.deepEqual([...r.running.keys()].sort(), ["1", "3"]);
+    changed = true;
+    r.clock.advance(15_000);
+    await flush();
+    assert.deepEqual([...r.running.keys()].sort(), ["1", "3"]);
+    assert.ok(r.excludes.at(-1)?.includes("run.scan"));
+    await r.finish("1");
+    await r.finish("3");
+    assert.deepEqual(await r.loop.done, { end: "drain-requested", claimed: 2 });
+  });
+
+  it("once and drain do not look at website settings", async () => {
+    let looks = 0;
+    const once = rig("once", [claimedJob("1", "comment")], {
+      siteSettingsChanged: () => {
+        looks += 1;
+        return Promise.resolve(true);
+      },
+    });
+    await flush();
+    await once.finish("1");
+    await once.loop.done;
+    const drain = rig("drain", [], {
+      siteSettingsChanged: () => {
+        looks += 1;
+        return Promise.resolve(true);
+      },
+    });
+    await drain.loop.done;
+    assert.equal(looks, 0);
+  });
 });
 
 describe("claim loop caps", () => {

@@ -72,7 +72,7 @@ describe("worker.claim.waiting", () => {
       ...{ worker_id: "host-a:1:a", due: 2, reasons: ["repository_limit"] },
       ...{ overall_limit: 0, repository_limit: 2, not_owned: 0, agents_paused: 0 },
       ...{ memory: 0, worker_paused: 0, excluded: 0 },
-      ...{ unexplained: 0, worker_limit: 0, pull_request_busy: 0 },
+      ...{ unexplained: 0, worker_limit: 0, site_changed: 0, pull_request_busy: 0 },
       ...{ repositories: ["octo-org/widgets"], waited_seconds: 0 },
     });
   });

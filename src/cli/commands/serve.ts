@@ -1,4 +1,4 @@
-import { loadConfig } from "../../config/load.js";
+import { loadSiteConfig } from "../compose/siteConfig.js";
 import type { Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
 import { runServe } from "../compose/serve.js";
@@ -63,13 +63,17 @@ export const serveCommand: Command = {
     const metricsPort = metricsPortOf(context, args.flags["metrics-port"]);
     if (metricsPort === null) return EXIT_FAILURE;
     try {
-      const { config, origin } = await loadConfig({
-        env: context.env,
-        files: context.files,
+      const site = await loadSiteConfig(runtimeOf(context), {
         ...(typeof configPath === "string" ? { path: configPath } : {}),
+        ...(typeof schema === "string" ? { schema } : {}),
       });
-      await runServe(config, runtimeOf(context), {
-        ...{ origin, port, host: typeof host === "string" ? host : DEFAULT_HOST },
+      await runServe(site.config, runtimeOf(context), {
+        ...{
+          follow: site,
+          site,
+          port,
+          host: typeof host === "string" ? host : DEFAULT_HOST,
+        },
         ...(typeof schema === "string" ? { schema } : {}),
         ...metricsPort,
       });

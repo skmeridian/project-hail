@@ -78,6 +78,8 @@ function settings(): ReadonlySet<string> {
  */
 const COMMON_NAMES = new Set([
   ...["enabled", "webhook", "lookback", "max_size", "level", "sinks", "exporter", "endpoint"],
+  // Website-change guard names are read in the configuration rules, which this scan excludes.
+  ...["accounts", "max", "models", "loosen"],
   ...["headers", "incremental", "waive", "review", "gate", "drain_timeout"],
   // The pull request opt-in label, and words the build settings share with other code.
   ...["label", "order", "attempts", "oversized"],
@@ -113,7 +115,7 @@ const GITLAB = {
 describe("the list of settings without effect", () => {
   it("holds every setting whose name appears nowhere in the code that could act on it", () => {
     // Two fill `authz.roles` inside the loader. `tenant_id` belongs to a kind of forge the start refuses.
-    const elsewhere = ["maintainers", "command_authors", "tenant_id"];
+    const elsewhere = ["maintainers", "command_authors", "tenant_id", "loosen"];
     const missing = [...settings()]
       .filter((setting) => !/^(?:defaults|secrets\.providers)\b/u.test(setting))
       .map((setting) => setting.replace(/\.roles\.\w+\./u, ".roles.*."))
@@ -141,7 +143,9 @@ describe("the list of settings without effect", () => {
       base_url: "https://model.example.net",
     };
     const cli = { type: "cli", adapter: "example-cli", auth: { mode: "subscription" } };
-    const config = parseConfig(minimal({ agents: { helper: cli, model } }));
+    const config = parseConfig(
+      minimal({ agents: { helper: cli, model }, website: { changes: {} } }),
+    );
     const all = settings();
     for (const { path: setting, normal } of SETTINGS_WITHOUT_EFFECT) {
       const known = setting.replace(".roles.*.", ".roles.review.");

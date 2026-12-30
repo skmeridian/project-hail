@@ -54,8 +54,8 @@ export async function readDueJobs(
   }));
 }
 
-/** Why a worker leaves heavy kinds in the queue: its own places are taken, memory is short, or a cap of zero. */
-export type HeavyClosed = "worker_limit" | "memory" | "worker_paused";
+/** Why a worker leaves heavy kinds in the queue: its own places are taken, memory is short, a cap of zero, or other settings that wait for a restart. */
+export type HeavyClosed = "worker_limit" | "memory" | "worker_paused" | "site_changed";
 
 /** What kept the worker itself from claiming some kinds at this look. */
 export interface ClaimLook {
@@ -88,6 +88,8 @@ export interface HeldJobs {
   readonly excluded: number;
   /** The worker's own heavy places are taken. Ordinary, so not worth a line alone. */
   readonly worker_limit: number;
+  /** The worker ends soon to start again with other settings. */
+  readonly site_changed: number;
   /** Another job of the same pull request runs. Ordinary as well. */
   readonly pull_request_busy: number;
   /** Nothing held these back when the counts were read. Seen again and again it points to a fault. */
@@ -116,7 +118,7 @@ export function whyUnclaimed(
   const held = {
     ...{ overall_limit: 0, repository_limit: 0, not_owned: 0, agents_paused: 0 },
     ...{ memory: 0, worker_paused: 0, excluded: 0 },
-    ...{ worker_limit: 0, pull_request_busy: 0, unexplained: 0 },
+    ...{ worker_limit: 0, site_changed: 0, pull_request_busy: 0, unexplained: 0 },
   };
   const named = new Set<string>();
   let due = 0;
@@ -167,6 +169,7 @@ const TOLD: readonly (keyof HeldJobs)[] = [
   "agents_paused",
   "memory",
   "worker_paused",
+  "site_changed",
   "excluded",
   "unexplained",
 ];

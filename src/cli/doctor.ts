@@ -90,7 +90,13 @@ export function formatDoctor(checks: readonly Check[], json: boolean): string {
 /** What loading the configuration found. `loaded` still has a configuration to check the rest against. */
 export type ConfigFacts =
   | { readonly state: "invalid" }
-  | { readonly state: "loaded"; readonly warnings: number; readonly stopsWorker: boolean };
+  | {
+      readonly state: "loaded";
+      readonly warnings: number;
+      readonly stopsWorker: boolean;
+      /** Whether the changes made on the website count. Absent: they do, or there are none. */
+      readonly website?: "refused" | "unread";
+    };
 
 /** Whether later checks that need the configuration can run. */
 export function configUsable(facts: ConfigFacts): boolean {
@@ -107,6 +113,15 @@ export function judgeConfig(facts: ConfigFacts): Check {
       "config",
       "problem",
       "the configuration loads, and a worker does not start with it. Run hail config check",
+    );
+  }
+  if (facts.website !== undefined) {
+    return line(
+      "config",
+      "problem",
+      facts.website === "refused"
+        ? "changes made on the website do not fit, so no agent is started. Run hail config check --stored"
+        : "the changes made on the website cannot be read from the database",
     );
   }
   if (facts.warnings > 0) {
