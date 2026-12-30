@@ -71,7 +71,7 @@ it("leaves out what it cannot read, and escapes the rest", () => {
   );
   assert.deepEqual(pastChanges([row(5, { raw: "not json" }), row(6, { raw: order })]), []);
   const hostile = pageOf(row(5, {}, { ...ENTRY, path: "build.order.top", value: "<script>" }));
-  assert.doesNotMatch(hostile, /<script>/u);
+  assert.doesNotMatch(hostile, /<script/iu);
   assert.match(hostile, /&lt;script&gt;/u);
 });
 
