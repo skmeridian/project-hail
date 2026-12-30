@@ -49,6 +49,10 @@ Two optional sinks from this module plug into the same logger:
 
 A sink that fails is skipped; logging never fails the work being logged.
 
+### Whether events arrive
+
+`events.arrival` is logged every 15 minutes for each code host that sends events and says what became of them, today GitHub with an App. `state` is `failing` when at least two events failed and none arrived after them, `lost` when Hail said that it took an event and has no record of it, `quiet` when there was none in the last two hours, and `unread` when GitHub could not be asked. `failed` and `lost` are counts. `hail doctor`, also with `--quick`, reports `failing` and `lost` as a problem, so the watcher tells you. Hail still finds what it missed by looking at the pull requests itself, only later. An address where another program answers 200 to everything cannot be told apart from events that Hail leaves aside.
+
 ## Metrics
 
 All metrics start with `hail_`. Counters end in `_total`. Durations are in seconds and sizes in bytes. Histograms have fixed buckets, declared with the metric in [`src/observability/catalogue.ts`](../src/observability/catalogue.ts), which is the source of this table.

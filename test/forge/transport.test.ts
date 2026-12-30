@@ -47,6 +47,14 @@ function setup(options: Partial<FetchTransportOptions> = {}) {
 const repo = { forgeId: "main", slug: "octo-org/widgets" };
 
 describe("FetchTransport requests", () => {
+  it("passes an existing response Date header to the optional diagnostic callback", async () => {
+    let observed: string | undefined;
+    const { stub, transport } = setup({ onDateHeader: (value) => (observed = value) });
+    stub.reply({ headers: { Date: "Tue, 29 Dec 2026 18:00:00 GMT" } });
+    await transport.request({ method: "GET", path: "user" });
+    assert.equal(observed, "Tue, 29 Dec 2026 18:00:00 GMT");
+  });
+
   it("resolves a path against the base and sends default headers and the credential", async () => {
     const { stub, transport } = setup({ defaultHeaders: { Accept: "application/json" } });
     stub.reply({ body: { ok: true }, headers: { "X-Thing": "1" } });

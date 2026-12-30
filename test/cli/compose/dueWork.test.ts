@@ -41,7 +41,10 @@ describe("the due work a worker does after its last job", () => {
         capabilities: new Set(),
         host: "worker-a",
         db: { query: ask, transaction: ask, retry: ask } as unknown as Db,
-        forges: { defaultForgeId: "main" } as unknown as ForgeRegistry,
+        forges: {
+          defaultForgeId: "main",
+          get: () => ({ webhooks: {} }),
+        } as unknown as ForgeRegistry,
         ...(endsAt === undefined ? {} : { endsAt }),
       });
       await end(false);

@@ -10,6 +10,19 @@ import type { RepoRef } from "./domain.js";
  */
 export type WebhookHeaders = Readonly<Record<string, string | undefined>>;
 
+/** Delivery fields needed to check whether GitHub reached the webhook. */
+export interface RecentDelivery {
+  readonly id: string;
+  readonly guid: string;
+  readonly deliveredAt: string;
+  readonly redelivery: boolean;
+  readonly duration: number;
+  readonly status: string;
+  readonly statusCode: number;
+  readonly event: string;
+  readonly action: string | null;
+}
+
 /**
  * Reads a header that must occur exactly once (a signature, a delivery id, an
  * event name). Returns null when it is absent, empty or was sent more than
@@ -134,6 +147,8 @@ export interface WebhookSource {
    * forge would send.
    */
   parse(rawBody: Uint8Array, headers: WebhookHeaders): NormalisedEvent | null;
+  /** GitHub App deliveries; absent for other credentials or code hosts. */
+  recentDeliveries?(): Promise<readonly RecentDelivery[]>;
 }
 
 /** The delivery row for an event. Keeps the forge id: delivery identity is `(forgeId, deliveryId)`. */

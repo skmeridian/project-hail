@@ -47,10 +47,6 @@ What an assistant reads goes to its vendor: names of repositories, numbers of pu
 
 ## Teach an assistant
 
-### In any AI: copy the text
-
-Sign in to Hail's status site and choose **Copy for my AI** on the start page, or on one issue or pull request. Paste the read-only text into any AI and ask your question. It says when it was read, names first what needs a person, and holds no command, because your AI may be connected to tools that can act. When the last report is too old, it only says that nobody knows how things stand now.
-
 [`skills/hail-status`](../skills/hail-status/SKILL.md) is a skill in the open Agent Skills format: a file that tells an assistant to run `hail status` and how to read it. Copy the folder:
 
 | Assistant                                      | For you                                    | For one repository                     |
@@ -66,13 +62,27 @@ Tried once by hand on Linux on 2026-12-25, with the skill in the repository and 
 
 The fields `doing` and `worker` were tried on 2026-12-26 in the same way: Claude Code and Codex read them correctly. Grok gave no answer within the time limit of the trial (at most 165 seconds), so they are not confirmed for it.
 
-### Why a skill and not an MCP server
+### In any AI: copy the text
 
-This is a choice. Hail has no MCP server today.
+Sign in to Hail's status site and choose **Copy for my AI** on the start page, or on one issue or pull request. Paste the read-only text into any AI and ask your question. It says when it was read, names first what needs a person, and holds no command, because your AI may be connected to tools that can act. When the last report is too old, it only says that nobody knows how things stand now.
+
+### In Claude, Gemini or ChatGPT, on the phone or the web
+
+These apps cannot run a command. They can ask Hail's [status site](../deploy/cloudflare/README.md), when it runs where they can reach it and its operator has switched that on (`HAIL_WEBSITE_APPS`):
+
+1. In the app, add a custom connector (some call it an app or an extension) with the address of the site and `/mcp` behind it, such as `https://status.example.com/mcp`. Where it asks for a client id or a secret, leave them empty.
+2. The app opens the site. Sign in with GitHub when it asks, check that it names the app you came from, and choose **Allow**.
+3. Ask: "Where does issue 12 stand?", "What waits for me?", "Why did it stop?"
+
+The app reads exactly what you see on the site and can change nothing. It gets text without commands. What it reads goes to its vendor. Your account is checked against the list of readers for every question, so whoever is taken off the list gets no more answers after the next report. A connection lasts while it is used at least once in 90 days.
+
+This has been tried with invented apps only, not yet with the real ones.
+
+### Why a skill where a command can run
 
 - A skill is one text file, and `hail status` is an ordinary command. Nothing runs all the time and no port is open.
 - It works with any assistant that can run commands. One that does not read skills can be given the text of the file.
-- An assistant without a shell, such as a chat app on a phone, cannot use the skill. Those apps connect only to a remote server, through a connector (MCP underneath). Hail does not offer that yet.
+- Only an app without a shell needs a server to ask. That is the status site, which people look at as well; there is no second one.
 
 ### What the skill does not protect
 

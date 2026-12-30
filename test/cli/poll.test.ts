@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
-import { issuePollTasksOf, polledRepos } from "../../src/cli/compose/scheduled.js";
+import {
+  eventArrivalTasksOf,
+  issuePollTasksOf,
+  polledRepos,
+} from "../../src/cli/compose/scheduled.js";
 import { EXIT_FAILURE, runCli } from "../../src/cli/run.js";
 import { parseConfig } from "../../src/config/parse.js";
 import { minimal } from "../config/fixtures.js";
@@ -93,5 +97,40 @@ describe("issuePollTasksOf", () => {
   it("is one task per code host, at its polling pace", () => {
     assert.deepEqual(tasks({ enabled: false }), [["build.issue-poll:main", 15]]);
     assert.deepEqual(tasks({ enabled: true, interval: "2m" }), [["build.issue-poll:main", 2]]);
+  });
+});
+
+describe("eventArrivalTasksOf", () => {
+  const arrivalTasks = (enabled: boolean) => {
+    const config = parseConfig(
+      minimal({
+        secrets: { bot: "env:HAIL_BOT_CREDENTIAL", hook: "env:HAIL_HOOK" },
+        forges: {
+          main: {
+            kind: "github",
+            auth: { type: "token", token: "${secret:bot}" },
+            bot_id: "4000",
+            webhook: { enabled, secret: "${secret:hook}" },
+            polling: { enabled: true },
+          },
+        },
+        repos: { "octo-org/widgets": {} },
+      }),
+    );
+    const host = new FakeCodeHost();
+    const forges = { defaultForgeId: "main", get: () => host, ids: () => ["main"] };
+    return eventArrivalTasksOf(config, {
+      forges,
+      db: null as unknown as Db,
+      log: new MemoryLogger(),
+    });
+  };
+
+  it("omits the task when webhooks are off", () => {
+    assert.deepEqual(arrivalTasks(false), []);
+  });
+
+  it("omits the task when the host has no recent-delivery feed", () => {
+    assert.deepEqual(arrivalTasks(true), []);
   });
 });

@@ -1,4 +1,5 @@
 import type { CloudflareDurableObjectState, CloudflareEnv } from "./runtime.js";
+import { APP_MAX_BYTES, APP_ROUTES } from "../../src/web/appRoutes.js";
 import { createSite } from "../../src/web/site.js";
 import type { SiteRequest, SiteSettings, Stored } from "../../src/web/site.js";
 import { MAX_BYTES } from "../../src/web/wire.js";
@@ -31,6 +32,15 @@ const EMPTY_HEADERS = {
   "strict-transport-security": "max-age=31536000",
 };
 
+const APP_HEADERS = ["authorization", "mcp-protocol-version", "mcp-method", "mcp-name"];
+const appHeaders = (headers: Headers): Record<string, string> =>
+  Object.fromEntries(
+    APP_HEADERS.flatMap((name) => {
+      const value = headers.get(name);
+      return value === null ? [] : [[name, value]];
+    }),
+  );
+
 function settingsOf(env: Env): SiteSettings {
   const pushSecrets = [env.HAIL_WEBSITE_PUSH_SECRET, env.HAIL_WEBSITE_PUSH_SECRET_NEXT].filter(
     (value): value is string => value !== undefined && value.length >= 32,
@@ -38,6 +48,7 @@ function settingsOf(env: Env): SiteSettings {
   return {
     ...(env.HAIL_WEBSITE_ORIGIN === undefined ? {} : { origin: env.HAIL_WEBSITE_ORIGIN }),
     pushSecrets,
+    apps: env.HAIL_WEBSITE_APPS === "on",
     ...(env.HAIL_WEBSITE_SESSION_SECRET === undefined
       ? {}
       : { sessionSecret: env.HAIL_WEBSITE_SESSION_SECRET }),
@@ -50,7 +61,7 @@ function settingsOf(env: Env): SiteSettings {
   };
 }
 
-async function readBounded(request: Request): Promise<Uint8Array | null> {
+async function readBounded(request: Request, most: number): Promise<Uint8Array | null> {
   if (request.body === null) return new Uint8Array();
   const reader = (request.body as unknown as ReadableStream<Uint8Array>).getReader();
   const chunks: Uint8Array[] = [];
@@ -59,7 +70,7 @@ async function readBounded(request: Request): Promise<Uint8Array | null> {
     const item = await reader.read();
     if (item.done) break;
     size += item.value.byteLength;
-    if (size > MAX_BYTES) {
+    if (size > most) {
       await reader.cancel();
       return null;
     }
@@ -99,17 +110,19 @@ export class HailSiteStore {
     private readonly env: Env,
   ) {
     this.state.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS site_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS site_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, used_at INTEGER NOT NULL)",
     );
   }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     let body: Uint8Array | undefined;
-    if (request.method === "PUT" && url.pathname === "/snapshot") {
-      const read = await readBounded(request);
+    const report = request.method === "PUT" && url.pathname === "/snapshot";
+    const { apps = false } = settingsOf(this.env);
+    if (report || (apps && request.method === "POST" && APP_ROUTES.has(url.pathname))) {
+      const read = await readBounded(request, report ? MAX_BYTES : APP_MAX_BYTES);
       if (read === null) {
-        console.log(JSON.stringify({ event: "site.report.refused", status: 413 }));
+        if (report) console.log(JSON.stringify({ event: "site.report.refused", status: 413 }));
         return responseOf({ status: 413, body: "", headers: EMPTY_HEADERS }, false);
       }
       body = read;
@@ -144,20 +157,20 @@ export class HailSiteStore {
           }
           return choice.result;
         }),
-      consumeSignin: async (state: string, expiresAt: number): Promise<boolean> =>
+      useOnce: (key: string, untilMs: number) =>
         this.state.storage.transaction(async () => {
-          const key = `signin:${state}`;
-          const rows = this.state.storage.sql
-            .exec("SELECT key FROM site_state WHERE key = ?", key)
-            .toArray();
-          if (rows.length > 0) return false;
-          this.state.storage.sql.exec(
-            "INSERT INTO site_state (key, value) VALUES (?, ?)",
-            key,
-            String(expiresAt),
+          const { sql } = this.state.storage;
+          const [row] = sql
+            .exec("SELECT used_at FROM site_state WHERE key = ?", key)
+            .toArray() as readonly { readonly used_at: number }[];
+          if (row !== undefined) return { first: false, usedAt: row.used_at };
+          const usedAt = Date.now();
+          sql.exec(
+            "INSERT INTO site_state (key, value, used_at) VALUES (?, ?, ?)",
+            ...[key, String(untilMs), usedAt],
           );
           await this.scheduleAlarm();
-          return true;
+          return { first: true, usedAt };
         }),
       viewFor: (envelope: Envelope, accountId: string) =>
         Promise.resolve(viewFor(envelope, accountId)),
@@ -185,6 +198,7 @@ export class HailSiteStore {
       headers: {
         cookie: request.headers.get("cookie") ?? undefined,
         origin: request.headers.get("origin") ?? undefined,
+        ...appHeaders(request.headers),
         "x-hail-time": request.headers.get("x-hail-time") ?? undefined,
         "x-hail-signature": request.headers.get("x-hail-signature") ?? undefined,
         query: url.search.slice(1),

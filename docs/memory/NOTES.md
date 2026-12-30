@@ -1,5 +1,10 @@
 # Working notes
 
+## 2026-12-29: The status site has a health page
+
+- `/health` shows the worker and shared health facts in plain words, links back to the start page, and says when health was not included in a report.
+- It uses the same worker sentence as the start page and the existing site session, freshness and response protections.
+
 A dated working log for maintainers and AI coding agents. Agents start each session without memory; this file is where the current state lives.
 
 **How to use it**
@@ -10,32 +15,31 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 - Decisions with lasting effect belong in an ADR under [`../decisions/`](../decisions/README.md); link to it from here.
 - This file is public. No names, addresses, tokens or internal identifiers.
 
-## 2026-12-29: Hail follows changes from the website
+## 2026-12-29: Chat apps can ask the status site
 
-- `site.changes`, every minute: `src/cli/compose/siteMessage.ts` rules on one message, `siteChangesTask.ts` reads the file, the rights and the list, `PgSiteChangeStore.apply` writes the list and settles the row in one transaction. The worker then restarts by itself (`siteWatch`).
-- A message holds either settings or a new order of issues. `PgSiteChangeStore.applyOrder` writes only the order and leaves the revision of the issue, so that an agent at work on it can still store what it made.
-- The order of a pull request is kept with its thread (migration 261) and read by the merge line; "not now" also stops the merge.
-- Next: the place in line in the status, then what the website sends and shows.
+- `src/web/appSignin.ts` holds the rules of the sign-in (OAuth with PKCE, apps register themselves), `appRoutes.ts` the addresses. The site keeps only which ids were used; everything else is signed and carried by the app. Off unless `HAIL_WEBSITE_APPS` is `on`; never at `localhost`.
+- Tried with invented apps and a real SQLite behind the fake platform. Not tried: Claude, Gemini, ChatGPT, Cloudflare.
 
-## 2026-12-29: What people may change on the website
+## 2026-12-29: Status text for AI and a copy page
 
-- `src/config/siteSettingList.ts` is the closed list, `siteSettings.ts` lays changes on top of the file and judges them. The website is assumed to be in the wrong hands: the file sets how far each limit, each question to a person and each model may go.
-- A change is judged by what is in force before and after it, per repository, with all defaults filled in.
-- `src/core/siteTree.ts` keeps them as one audited value with a revision, and `src/cli/compose/siteConfig.ts` lays them on top of the file for every command that has the database. One that does not fit makes all of them count for nothing, and no worker starts an agent until a person has looked.
-- A running worker and `hail serve` end when other settings count (`src/cli/compose/siteWatch.ts`), and their service starts them again. An agent run does not record the revision it ran with.
-- Nothing writes a change yet. The `when` rules and `budgets.limits` are left out, because the entries of a list have no lasting address.
+- `/copy` shows `statusText`: the words of the pages as plain text, for all or one entry. When it is too long, what needs a person stays.
+- `src/web/mcp.ts` answers one question of a chat app.
 
-## 2026-12-29: The builder is switched on
+## 2026-12-29: A status report says what was run
 
-State:
+- Each issue and pull request in a report has its newest ten runs (job, model, effort, times, tokens, cost) and totals. `src/core/workRuns.ts` reads them; no page shows them yet.
+- Only figures of ended runs count. A cost that Hail estimated is left out, and `unpriced` says how many runs that concerns.
+- After this change `deploy/postgres/reader.sql` has to run once more, or the reader account cannot read.
 
-- Issues are taken in from webhooks and by polling. `build.enabled` of a repository is the only switch, and it is off by default. Where it is off, the job of an issue ends without asking the code host.
-- The whole path exists: look, plan, split, build, open, follow. A build that is not proven waits for a person, and its cost counts in the budget of its pull request. [building.md](../building.md) says how to use it.
-- Everything was tested with an invented code host and invented agents. Nothing of it ran on the real GitHub.
+## 2026-12-29: The status site without Cloudflare
 
-Next: a test that goes from a labelled issue to a merged pull request with a real database, with the worker killed at each step.
+- `hail site` serves the handler of `src/web/site.ts` next to the database, with the account that only reads. Tested against a real Postgres and with an invented GitHub.
+- Not tried: the sign-in at the real GitHub, the unit on a host, a proxy in front.
 
----
+## 2026-12-29: The website writes a mail when reports stop
+
+- `src/web/silence.ts` holds the rule, the Cloudflare program sends the mail from its alarm. Its record holds times and counts and outlives the report.
+- Never run at Cloudflare.
 
 ## 2026-12-28: The agents under a user of their own
 

@@ -14,7 +14,10 @@ Set these Worker secrets or variables by name:
 | `HAIL_WEBSITE_GITHUB_CLIENT_SECRET` | GitHub OAuth app client secret.                                                   |
 | `HAIL_WEBSITE_ALERT_FROM`           | One sender address on the onboarded sending domain.                               |
 | `HAIL_WEBSITE_ALERT_TO`             | One verified receiving address.                                                   |
+| `HAIL_WEBSITE_APPS`                 | `on` lets readers connect a chat app. Anything else: no app.                      |
 | `HAIL_ALERT_MAIL`                   | Optional Cloudflare `send_email` binding for alerts.                              |
+
+With `HAIL_WEBSITE_APPS` set to `on`, readers can [connect Claude, Gemini or ChatGPT](../../docs/ask-hail.md). Those apps register themselves; answers go only to the return addresses of these three. The site stores nothing of them but the ids of used codes, for at most 90 days. To end all connections at once, change `HAIL_WEBSITE_SESSION_SECRET`; that signs everybody out as well.
 
 Create a GitHub OAuth app with the callback URL `<HAIL_WEBSITE_ORIGIN>/callback`. Request no scope. Sign-in reads the numeric account id from GitHub and does not retain the access token.
 

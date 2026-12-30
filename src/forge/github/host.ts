@@ -16,6 +16,7 @@ import type {
   PullRequests,
   RepoMeta,
 } from "../types.js";
+import type { RecentDelivery } from "../types/webhook.js";
 import type { ReviewThreads, TokenProvider, WebhookSource } from "../types.js";
 import { GitHubApi } from "./api.js";
 import { createBranchChanges } from "./branchChanges.js";
@@ -49,6 +50,39 @@ import { createBehindBase } from "./behindBase.js";
 import { createReviewThreads } from "./threads.js";
 import { createGitHubWebhookSource } from "./webhook.js";
 import { createPullCommits, createUnsignedCommits } from "./unsignedCommits.js";
+import { reqRecord } from "./json.js";
+
+function recentDelivery(value: unknown): RecentDelivery {
+  const row = reqRecord(value, "", "GitHub delivery");
+  const text = (name: string): string => {
+    const item = row[name];
+    if (typeof item !== "string") throw new TypeError("invalid GitHub delivery");
+    return item;
+  };
+  const number = (name: string): number => {
+    const item = row[name];
+    if (typeof item !== "number" || !Number.isFinite(item)) {
+      throw new TypeError("invalid GitHub delivery");
+    }
+    return item;
+  };
+  if (typeof row["redelivery"] !== "boolean") throw new TypeError("invalid GitHub delivery");
+  const action = row["action"];
+  if (action !== undefined && action !== null && typeof action !== "string") {
+    throw new TypeError("invalid GitHub delivery");
+  }
+  return {
+    id: String(row["id"]),
+    guid: text("guid"),
+    deliveredAt: text("delivered_at"),
+    redelivery: row["redelivery"],
+    duration: number("duration"),
+    status: text("status"),
+    statusCode: number("status_code"),
+    event: text("event"),
+    action: action ?? null,
+  };
+}
 
 /** Configuration of one GitHub instance. */
 export interface GitHubCodeHostOptions {
@@ -57,6 +91,8 @@ export interface GitHubCodeHostOptions {
   /** The installation's default forge; decides whether keys carry a forge suffix. */
   readonly defaultForgeId: string;
   readonly transport: HttpTransport;
+  /** App JWT transport for App-wide read endpoints. */
+  readonly appTransport?: HttpTransport;
   /**
    * A transport bound to read-only credentials (for a GitHub App, the
    * `read` use of its token provider). Every GET and GraphQL query then
@@ -202,6 +238,7 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
       ...(options.maxPages === undefined ? {} : { maxPages: options.maxPages }),
     });
   const api = apiOver(options.transport);
+  const appApi = options.appTransport === undefined ? undefined : apiOver(options.appTransport);
   const posts = options.postTransport === undefined ? api : apiOver(options.postTransport);
   const pacer = options.pacer ?? createWritePacer({ clock });
   const webUrl = (options.webUrl ?? DEFAULT_WEB_URL).replace(/\/+$/u, "");
@@ -257,12 +294,25 @@ export function createGitHubCodeHost(options: GitHubCodeHostOptions): GitHubCode
     },
     repo: { ...repoReads, deleteBranch },
     identity,
-    webhooks: createGitHubWebhookSource({
-      forgeId: options.forgeId,
-      defaultForgeId: options.defaultForgeId,
-      secrets: options.webhookSecrets,
-      selfLogins,
-    }),
+    webhooks: {
+      ...createGitHubWebhookSource({
+        forgeId: options.forgeId,
+        defaultForgeId: options.defaultForgeId,
+        secrets: options.webhookSecrets,
+        selfLogins,
+      }),
+      ...(appApi === undefined
+        ? {}
+        : {
+            recentDeliveries: async (): Promise<readonly RecentDelivery[]> => {
+              const page = await appApi.readCapped(
+                { method: "GET", path: "/app/hook/deliveries" },
+                3,
+              );
+              return page.items.map(recentDelivery);
+            },
+          }),
+    },
     labels: { ...createLabelReads(api), ...createLabelWrites(posts, pacer) },
     branchSync: createBranchSync(api, pullReads, pacer),
     mergeQueue: createMergeQueue(api, pacer),

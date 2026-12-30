@@ -355,6 +355,11 @@ describe("hail worker with an agent, in shadow mode", () => {
       });
       assert.deepEqual(answer, [202, "accepted"]);
     });
+    const recorded = await scratch.db.query<{ payload: unknown }>(
+      `SELECT payload FROM delivery WHERE delivery_guid = $1`,
+      [`comment-${String(databaseId)}`],
+    );
+    assert.deepEqual(recorded.rows, [{ payload: {} }]);
   };
 
   it("refuses to start when an agent cannot be run, naming the agent", async () => {

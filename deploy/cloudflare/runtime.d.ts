@@ -27,6 +27,7 @@ export interface CloudflareEnv {
   readonly HAIL_WEBSITE_SESSION_SECRET?: string;
   readonly HAIL_WEBSITE_GITHUB_CLIENT_ID?: string;
   readonly HAIL_WEBSITE_GITHUB_CLIENT_SECRET?: string;
+  readonly HAIL_WEBSITE_APPS?: string;
   readonly HAIL_ALERT_MAIL?: {
     send(message: { from: string; to: string; subject: string; text: string }): Promise<unknown>;
   };

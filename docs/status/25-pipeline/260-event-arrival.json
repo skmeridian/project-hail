@@ -1,0 +1,14 @@
+{
+  "item": "Asking GitHub whether its events arrive",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-29",
+  "evidence": [
+    "test/core/retention.test.ts",
+    "test/core/eventArrival.test.ts",
+    "test/core/eventArrivalStore.dbtest.ts",
+    "test/pipeline/eventArrivalTask.test.ts",
+    "test/cli/poll.test.ts"
+  ],
+  "limits": "Judged from invented lists, and kept in Postgres. The list of a real GitHub App was never read. An address where another program answers 200 to everything is not noticed."
+}

@@ -10,7 +10,9 @@ import {
   judgeConfig,
   judgeDatabase,
   judgeDisk,
+  judgeEventArrivals,
   judgeEvents,
+  judgeClockSkew,
   judgeForges,
   judgeJanitor,
   judgeMemory,
@@ -26,7 +28,9 @@ import type {
   AgentFacts,
   ConfigFacts,
   DatabaseFacts,
+  EventArrivalFacts,
   EventFacts,
+  ClockSkewFacts,
   ForgeFacts,
   JanitorFacts,
   NoticeFacts,
@@ -51,6 +55,10 @@ export interface DoctorPorts {
   forges(): Promise<readonly ForgeFacts[]>;
   agents(): Promise<readonly AgentFacts[]>;
   events(): Promise<readonly EventFacts[]>;
+  /** What `events.arrival` found last; one read of the database. */
+  eventArrivals(): Promise<readonly EventArrivalFacts[]>;
+  /** Known only after `forges()`, which asks the code hosts. */
+  clockSkew(): Promise<readonly ClockSkewFacts[]>;
   secrets(): Promise<readonly SecretFacts[]>;
   janitor(): Promise<JanitorFacts>;
   notices(): Promise<NoticeFacts>;
@@ -94,6 +102,7 @@ async function many<T>(
 export async function gatherDoctor(ports: DoctorPorts, options: GatherOptions): Promise<Check[]> {
   const checks: Check[] = [];
   let usable = false;
+  let scheduledWorkerRuns = false;
   try {
     const config = await ports.config();
     usable = configUsable(config);
@@ -102,13 +111,13 @@ export async function gatherDoctor(ports: DoctorPorts, options: GatherOptions): 
     checks.push(unread("config"));
   }
   checks.push(await one("database", () => ports.database(), judgeDatabase));
-  checks.push(
-    await one(
-      "worker",
-      () => ports.worker(),
-      (facts) => judgeWorker(facts, plainVersion),
-    ),
-  );
+  try {
+    const worker = await ports.worker();
+    scheduledWorkerRuns = worker.running > 0 && worker.scheduled === true;
+    checks.push(judgeWorker(worker, plainVersion));
+  } catch {
+    checks.push(unread("worker"));
+  }
   if (ports.backup !== undefined) {
     const backup = await one(
       "backup",
@@ -127,6 +136,11 @@ export async function gatherDoctor(ports: DoctorPorts, options: GatherOptions): 
     ? await one("memory", () => ports.memory(), judgeMemory)
     : notChecked("memory");
   checks.push(disk, memory);
+  if (usable) {
+    const judge = (facts: readonly EventArrivalFacts[]): Check[] =>
+      judgeEventArrivals(facts, scheduledWorkerRuns);
+    checks.push(...(await many("arrival", () => ports.eventArrivals(), judge)));
+  }
   if (options.quick) {
     const work = await one("work", () => ports.work(), judgeWork);
     checks.push(work);
@@ -160,6 +174,7 @@ export async function gatherDoctor(ports: DoctorPorts, options: GatherOptions): 
   for (const [id, read] of rest) {
     checks.push(...(usable ? await read() : [notChecked(id)]));
   }
+  if (usable) checks.push(...(await many("clock", () => ports.clockSkew(), judgeClockSkew)));
   checks.push(await one("janitor", () => ports.janitor(), judgeJanitor));
   checks.push(await one("notices", () => ports.notices(), judgeNotices));
   return checks;

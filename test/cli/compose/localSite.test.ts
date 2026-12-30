@@ -98,11 +98,13 @@ describe("what the site keeps in memory", () => {
   it("forgets a sign-in when it is over, and refuses more than it can remember", async () => {
     let time = 0;
     const once = onceOnly(() => new Date(time));
-    assert.equal(await once("a", 5), true);
-    assert.equal(await once("a", 5), false);
+    const first = async (id: string, until: number) => (await once(id, until)).first;
+    assert.equal(await first("a", 5), true);
+    time = 1;
+    assert.deepEqual(await once("a", 5), { first: false, usedAt: 0 });
     for (let count = 1; count < 10_000; count += 1) await once(String(count), 5);
-    assert.equal(await once("b", 10), false);
+    assert.equal(await first("b", 10), false);
     time = 5;
-    assert.equal(await once("b", 10), true);
+    assert.equal(await first("b", 10), true);
   });
 });

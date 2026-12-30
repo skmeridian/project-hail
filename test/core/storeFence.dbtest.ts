@@ -503,6 +503,34 @@ describe("ownership fence: queue writes that do not need it", () => {
     await testDb.db.query(`TRUNCATE delivery`);
   });
 
+  it("does not retain delivery text while keeping the job payload", async () => {
+    await reset();
+    const { jobs } = stores(refusing);
+    const secretText = "invented delivery body text";
+    const result = await jobs.ingest(
+      {
+        deliveryId: "signed-delivery",
+        event: "pull_request",
+        action: "opened",
+        repo: "octo-org/widgets",
+        payload: { body: secretText },
+      },
+      [{ ...MERGE, payload: { needed: secretText } }],
+    );
+    const enqueued = result.jobs[0];
+    assert.ok(enqueued);
+    const delivery = await testDb.db.query<{ payload: unknown }>(
+      "SELECT payload FROM delivery WHERE delivery_guid = 'signed-delivery'",
+    );
+    const queued = await testDb.db.query<{ payload: unknown }>(
+      "SELECT payload FROM job WHERE id = $1",
+      [enqueued.jobId],
+    );
+    assert.deepEqual(delivery.rows[0]?.payload, {});
+    assert.deepEqual(queued.rows[0]?.payload, { needed: secretText });
+    await testDb.db.query("TRUNCATE delivery");
+  });
+
   it("a job is claimed, handed back, retried and ended under its own lease", async () => {
     await reset();
     await queued(stores(seeding));

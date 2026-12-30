@@ -254,6 +254,7 @@ const FINISHED = BUILD_ITEM_DELETABLE.map((state) => `'${state}'`).join(", ");
 export function retentionRules(days: RetentionDays): RetentionRule[] {
   return [
     { table: "delivery", timeColumn: "received_at", keepDays: days.delivery },
+    { table: "event_arrival", timeColumn: "looked_at", keepDays: days.delivery },
     {
       table: "site_change",
       timeColumn: "settled_at",

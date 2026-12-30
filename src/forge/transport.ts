@@ -87,6 +87,8 @@ export interface FetchTransportOptions {
    * is asked for them.
    */
   readonly signsIn?: boolean;
+  /** Called by a diagnostic read with the response's Date header, if present. */
+  readonly onDateHeader?: (value: string | undefined) => void;
 }
 
 /**
@@ -424,14 +426,15 @@ export class FetchTransport implements HttpTransport {
         signal,
         redirect: "follow",
       });
-      const read =
-        request.tailBytes === undefined
-          ? { text: await response.text() }
-          : await readTail(response, request.tailBytes);
       const responseHeaders: Record<string, string> = {};
       response.headers.forEach((value, name) => {
         responseHeaders[name.toLowerCase()] = value;
       });
+      this.options.onDateHeader?.(responseHeaders["date"]);
+      const read =
+        request.tailBytes === undefined
+          ? { text: await response.text() }
+          : await readTail(response, request.tailBytes);
       return { status: response.status, headers: responseHeaders, ...read };
     } catch (cause) {
       if (request.signal?.aborted === true) {

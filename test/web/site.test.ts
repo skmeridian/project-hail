@@ -103,10 +103,10 @@ function setup(
     ...(options.directRead === undefined
       ? {}
       : { read: () => Promise.resolve(options.directRead as Envelope) }),
-    consumeSignin: (state) => {
-      if (used.has(state)) return Promise.resolve(false);
-      used.add(state);
-      return Promise.resolve(true);
+    useOnce: (id) => {
+      const first = !used.has(id);
+      used.add(id);
+      return Promise.resolve({ first, usedAt: NOW.getTime() });
     },
     viewFor: (envelope, account) =>
       Promise.resolve(

@@ -192,6 +192,8 @@ With an API key instead of a subscription, skip the sign-in and type the key int
 
 Create an App on the account that owns the repositories. Leave webhook activation off; this install uses polling. Install it only on the practice and intended repositories. Create label `hail` on each repository. Protect the default branch with a pull request requirement and required checks. Do not make the App an administrator or add it to a ruleset bypass list.
 
+Hail does not sign its commits. Let a rule "Require signed commits" cover the default branch only, never all branches: GitHub would refuse what Hail pushes. With it on the default branch, set `merge.strategy: squash`, because GitHub signs that commit itself. `hail config check --online` finds such a rule.
+
 Give the App these repository permissions; every other permission is **No access**:
 
 | Permission      | Shadow install                 |
@@ -365,7 +367,7 @@ sudo hail-admin migrate
 sudo hail-admin doctor
 ```
 
-`hail doctor` checks the database, config, repository access, agent programs, workspace, disk, worker state and backups. `hail doctor --quick` checks config, database, worker, backup when configured, disk, memory, workspace usability, and agent and write settings. It skips repository access, the versions of the agent programs, event checks, file-secret checks, janitor, and notice checks. A start check can report missing `workspace.run_as`, directories, sudo permission, a readable protected file, `protected_hardlinks`, database authentication, or WSL Windows access. Fix every problem before starting the worker.
+`hail doctor` checks the database, config, repository access, agent programs, workspace, disk, worker state and backups. `hail doctor --quick` checks config, database, worker, backup when configured, disk, memory, workspace usability, and agent and write settings. With a GitHub App and webhooks both also say whether events arrive, as GitHub told Hail in the last 15 minutes (`arrival`); before a worker has run there is no such line. The full check compares the clock of this computer with GitHub's. `--quick` skips repository access, the versions of the agent programs, event checks, file-secret checks, janitor, and notice checks. A start check can report missing `workspace.run_as`, directories, sudo permission, a readable protected file, `protected_hardlinks`, database authentication, or WSL Windows access. Fix every problem before starting the worker.
 
 **It worked when** migration exits 0 and the only problem line of `hail doctor` is `worker`, because no worker has started yet. The only warnings allowed now are those of `events`, `janitor` and `backup`; `janitor` and `backup` go away after steps 11 and 12. `events` stays on a quiet repository until something changes there, at the latest in step 13, and is no fault. **At any other warning stop** and settle it first.
 
