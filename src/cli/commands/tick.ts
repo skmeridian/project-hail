@@ -35,15 +35,14 @@ export const tickCommand: Command = {
     const configPath = args.flags["config"];
     const schema = args.flags["schema"];
     try {
-      const { config } = await loadSiteConfig(runtimeOf(context), {
+      const { config, origin } = await loadSiteConfig(runtimeOf(context), {
         ...(typeof configPath === "string" ? { path: configPath } : {}),
         ...(typeof schema === "string" ? { schema } : {}),
       });
-      const report = await runScheduled(
-        config,
-        runtimeOf(context),
-        typeof schema === "string" ? { schema } : {},
-      );
+      const report = await runScheduled(config, runtimeOf(context), {
+        origin,
+        ...(typeof schema === "string" ? { schema } : {}),
+      });
       return allDone(report) ? EXIT_OK : EXIT_FAILURE;
     } catch (error) {
       return reportFailure(context, "tick", error);

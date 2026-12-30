@@ -31,7 +31,8 @@ export interface Behind {
 export interface MergeLineStore {
   /**
    * Puts a pull request in the line, or keeps the place it has. Returns the
-   * ones that became ready before it, oldest first. `paths` null: not read.
+   * ones before it, first one first: those that a person put ahead, then those
+   * that became ready earlier. `paths` null: not read.
    *
    * Atomic per repository: of two that join at the same time, exactly one
    * sees the other. A place lasts until `leave` or a change of the base.
@@ -44,12 +45,15 @@ export interface MergeLineStore {
   wait(threadKey: string, behind: Behind): Promise<boolean>;
   /** Forgets which files it changes, after a new commit. It keeps its place. */
   forgetPaths(threadKey: string): Promise<void>;
+  /** Whether a person said that this one is not to be merged now. */
+  notNow(threadKey: string): Promise<boolean>;
   /** @returns whether it was in the line. */
   leave(threadKey: string): Promise<boolean>;
   /**
    * Takes another one out of the line, as it was seen: nothing happens when it
    * asked again meanwhile, so of several that find the same thing exactly one
-   * gets true. With `skipped` it is noted for the one that lost its place.
+   * gets true. With `skipped` it is noted for the one that lost its place, and the
+   * place that a person gave it is gone, so that it cannot hold the others back again.
    */
   drop(
     threadKey: string,

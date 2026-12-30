@@ -360,6 +360,9 @@ describe("decideLook", () => {
     assert.equal(look({ row: saved }).kind, "publish");
     assert.equal(wantsSlot({ row: saved }, NOW), false);
     assert.equal(look({ row: { ...saved, held: "needs-person" } }).code, "build-held");
+    const order = { kind: "not-now", position: null, by: "1001", at: NOW } as const;
+    const later = look({ row: { ...saved, order } });
+    assert.deepEqual([later.kind, later.code], ["wait", "build-not-startable"]);
     const full = look({ row: saved, openCount: yes(3) });
     assert.equal(full.code, "build-no-place");
     assert.deepEqual(full.kind === "wait" && full.at, new Date(NOW.getTime() + 10 * 60_000));

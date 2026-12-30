@@ -59,6 +59,9 @@ export function readYaml(text: string): unknown {
 /** Settings that are a directory. A long path has the characters and the length of an opaque token. */
 const DIRECTORIES: ReadonlySet<string> = new Set(["workspace.root", "workspace.host_root"]);
 
+/** A public key names itself, so that a private one put there by mistake is still found. */
+const PUBLIC_KEY = /^ed25519-public:[A-Za-z0-9_-]{43}$/u;
+
 /**
  * True for a value that must not stand in the file. A directory is judged
  * folder by folder: `/srv/Data/hail-1/work` is not a token, but a token used
@@ -66,6 +69,7 @@ const DIRECTORIES: ReadonlySet<string> = new Set(["workspace.root", "workspace.h
  */
 function isInlineSecret(value: string, path: readonly PropertyKey[]): boolean {
   if (parseSecretRef(value) !== null) return false;
+  if (path[2] === "public_keys" && PUBLIC_KEY.test(value)) return false;
   if (!DIRECTORIES.has(path.join(".")) || !/^([/\\]|[A-Za-z]:)/u.test(value)) {
     return looksLikeSecret(value);
   }

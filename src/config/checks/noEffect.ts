@@ -62,7 +62,6 @@ export const SETTINGS_WITHOUT_EFFECT: readonly SettingWithoutEffect[] = [
   { path: "repos.*.merge.ready_label" },
   { path: "repos.*.merge.close_linked_issues", normal: false },
   { path: "repos.*.merge.notify_on_red_default_branch", normal: false },
-  { path: "website.changes.accounts", normal: [] },
 ];
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -214,5 +213,32 @@ export function noEffectWarnings(config: HailConfig): ConfigIssue[] {
     message:
       "has no effect yet: no secret store is part of this build, and a secret from one fails when it is first read. Use env, file or exec",
   }));
-  return [...unread, ...uncheckedRules(seen), ...editor, ...stores];
+  const websiteKey =
+    config.website?.changes?.enabled === true &&
+    (config.website.changes.public_keys?.length ?? 0) === 0
+      ? [
+          {
+            path: "website.changes.public_keys",
+            message: "is empty, so no change from the website can arrive",
+          },
+        ]
+      : [];
+  const websiteAccounts =
+    config.website?.changes?.enabled === true &&
+    (config.website.changes.accounts?.length ?? 0) === 0
+      ? [
+          {
+            path: "website.changes.accounts",
+            message: "is empty, so nobody can change settings on the website",
+          },
+        ]
+      : [];
+  return [
+    ...unread,
+    ...uncheckedRules(seen),
+    ...editor,
+    ...stores,
+    ...websiteKey,
+    ...websiteAccounts,
+  ];
 }

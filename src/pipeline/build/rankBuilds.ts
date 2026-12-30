@@ -20,7 +20,7 @@ export interface WaitFor {
   readonly unseen?: true;
 }
 
-/** A person's place for one issue. A later website writes it. It is not built. */
+/** A person's place for one issue. The website sends it, `site.changes` stores it. */
 export type ManualOrder =
   | { readonly kind: "next" }
   | { readonly kind: "not now" }
@@ -300,8 +300,7 @@ const before = (left: RankKey, right: RankKey): number => {
  * the priority labels, then a bug, then the longest wait, then the issue
  * number. An issue that waits for another open issue, or for a part to
  * merge, cannot start. A held issue and a part that failed cannot start
- * either, and neither blocks the issues behind it. Nothing
- * calls this yet.
+ * either, and neither blocks the issues behind it.
  */
 export function rankBuilds(items: readonly RankItem[], order: BuildOrder): readonly Ranked[] {
   const cycled = cycleNumbers(items);

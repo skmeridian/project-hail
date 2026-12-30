@@ -118,9 +118,9 @@ describe("statusOf", () => {
     );
     assert.equal(
       cause({ number: 12, shared: false }),
-      "It waits for #12, which was ready first (`queue.conflict_order`).",
+      "It waits for #12, which goes first (`queue.conflict_order`).",
     );
-    assert.match(cause(null), /^Another pull request for the same base branch was ready first/u);
+    assert.match(cause(null), /^Another pull request for the same base branch goes first/u);
     assert.deepEqual(short({ stop, holds: { count: 1, since: ago(7) } }), [
       "held",
       "maintainer",

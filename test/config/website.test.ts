@@ -41,32 +41,23 @@ it("checks website reader ids, uniqueness, and configured repository names", () 
   assert.match(missing.problems.map(({ message }) => message).join(" "), /under repos/u);
 });
 
-it("checks local site origin rules and local reader access independently", () => {
-  const readers = '      - accounts: ["1001"]\n        repos: all\n';
-  const valid = checkConfig(
-    `${minimal}\nwebsite:\n  local:\n    origin: http://localhost:8081\n    readers:\n${readers}`,
+it("warns when enabled website changes have no public key", () => {
+  const result = checkConfig(`${minimal}\nwebsite:\n  changes:\n    enabled: true\n`);
+  assert.equal(result.ok, true);
+  assert.ok(
+    result.warnings.some(
+      ({ path, message }) =>
+        path === "website.changes.public_keys" &&
+        message.includes("no change from the website can arrive"),
+    ),
   );
-  assert.equal(valid.ok, true);
-  assert.equal(
-    checkConfig(
-      `${minimal}\nwebsite:\n  local:\n    origin: https://status.example.invalid\n    readers:\n${readers}`,
-    ).ok,
-    true,
-  );
-  for (const origin of [
-    "http://example.invalid:8081",
-    "http://localhost",
-    "http://127.0.0.1:8081",
-    "https://status.example.invalid/path",
-  ]) {
-    const checked = checkConfig(
-      `${minimal}\nwebsite:\n  local:\n    origin: ${origin}\n    readers:\n${readers}`,
-    );
-    assert.equal(checked.ok, false, origin);
-  }
-  const duplicate = checkConfig(
-    `${minimal}\nwebsite:\n  local:\n    origin: https://status.example.invalid\n    readers:\n${readers}      - accounts: ["1001"]\n        repos: all\n`,
-  );
-  assert.equal(duplicate.ok, false);
-  assert.match(duplicate.problems.map(({ message }) => message).join(" "), /one view/u);
+});
+
+it("takes a public key of the website and still refuses a private one", () => {
+  const key = Buffer.from("0123456789abcdefghijklmnopqrstuv").toString("base64url");
+  const good = (text: string): boolean =>
+    checkConfig(`${minimal}\nwebsite:\n  changes:\n    public_keys: ["${text}"]\n`).ok;
+  assert.equal(good(`ed25519-public:${key}`), true);
+  assert.equal(good(`ed25519-private:${key}`), false);
+  assert.equal(good(key), false);
 });

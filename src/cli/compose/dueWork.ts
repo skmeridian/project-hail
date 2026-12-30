@@ -4,6 +4,7 @@ import type { Clock, JobNeed, Logger, WorkerMode } from "../../core/types.js";
 import type { ProcessBase } from "./base.js";
 import { cleanHostTask, endOrphansTask } from "./cleanup.js";
 import { dueTasksOf, scheduleOf } from "./scheduled.js";
+import type { SettingsFile } from "./siteChangesTask.js";
 
 /** The longest a run-once or drain worker spends on due work after its last job. */
 export const ENDING_LIMIT_MS = 60_000;
@@ -18,6 +19,8 @@ export interface WorkerDueWorkInput extends Pick<ProcessBase, "db" | "forges"> {
   readonly mode: WorkerMode;
   readonly capabilities: ReadonlySet<JobNeed>;
   readonly host: string;
+  /** Reads the configuration file again. Absent: no change from the website is followed. */
+  readonly settingsFile?: SettingsFile;
   /** When the host ends this process. Default: never. */
   readonly endsAt?: Date;
 }
@@ -57,7 +60,7 @@ function hostRound(input: WorkerDueWorkInput): Round {
  */
 export function workerDueWork(input: WorkerDueWorkInput): (stopped: boolean) => Promise<void> {
   const { config, clock, log, mode, capabilities } = input;
-  const tasks = dueTasksOf(config, input);
+  const tasks = dueTasksOf(config, input, input.settingsFile);
   const schedule = scheduleOf(config, input.db);
   const rounds: Round[] = [
     (signal) => runDueTasks(tasks, schedule, { capabilities: new Set(), clock, log, signal }),

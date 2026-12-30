@@ -255,6 +255,13 @@ export function retentionRules(days: RetentionDays): RetentionRule[] {
   return [
     { table: "delivery", timeColumn: "received_at", keepDays: days.delivery },
     {
+      table: "site_change",
+      timeColumn: "settled_at",
+      where: "state <> 'waiting'",
+      keepDays: days.audit,
+    },
+    { table: "site_change", timeColumn: "received_at", where: "state = 'waiting'", keepDays: 7 },
+    {
       table: "processed_event",
       timeColumn: "recorded_at",
       pullRequest: "not-open",

@@ -10,6 +10,13 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 - Decisions with lasting effect belong in an ADR under [`../decisions/`](../decisions/README.md); link to it from here.
 - This file is public. No names, addresses, tokens or internal identifiers.
 
+## 2026-12-29: Hail follows changes from the website
+
+- `site.changes`, every minute: `src/cli/compose/siteMessage.ts` rules on one message, `siteChangesTask.ts` reads the file, the rights and the list, `PgSiteChangeStore.apply` writes the list and settles the row in one transaction. The worker then restarts by itself (`siteWatch`).
+- A message holds either settings or a new order of issues. `PgSiteChangeStore.applyOrder` writes only the order and leaves the revision of the issue, so that an agent at work on it can still store what it made.
+- The order of a pull request is kept with its thread (migration 261) and read by the merge line; "not now" also stops the merge.
+- Next: the place in line in the status, then what the website sends and shows.
+
 ## 2026-12-29: What people may change on the website
 
 - `src/config/siteSettingList.ts` is the closed list, `siteSettings.ts` lays changes on top of the file and judges them. The website is assumed to be in the wrong hands: the file sets how far each limit, each question to a person and each model may go.

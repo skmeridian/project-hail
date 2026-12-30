@@ -418,7 +418,7 @@ function answer(facts: StatusFacts, now: number): Answer {
     const waiting = because("waiting", wait.reason, wait.since, false);
     const { front } = wait;
     if (front == null) return { ...waiting, next };
-    const which = front.shared ? "which changes the same files" : "which was ready first";
+    const which = front.shared ? "which changes the same files" : "which goes first";
     return {
       ...waiting,
       cause: `It waits for #${String(front.number)}, ${which} (\`queue.conflict_order\`).`,
