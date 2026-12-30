@@ -17,7 +17,7 @@ import { reasonCodesIn } from "./support/reasonCodes.js";
 const NOT_STORED = [
   /^pipeline\/(aiSkip|contextBudget|trust|budgetLedger|protocol\/(claims|build)|poll\/\w+|handlers\/(checkLogs|clearCheck|fixAfter|planTurn|issueTurn|buildTurn|queueEviction|runWatch))\.ts$/u,
   /^pipeline\/types\/(snapshot|results)\.ts$/u,
-  /^core\/(janitor\w*|artifacts|selfEvents|ownership|memoryGate|tick|workerLoop)\.ts$/u,
+  /^core\/(janitor\w*|artifacts|selfEvents|ownership|memoryGate|statusHealth|tick|workerLoop)\.ts$/u,
   /^authz\/\w+\.ts$/u,
   /^security\/(vuln\/\w+|fromConfig|allowList)\.ts$/u,
   /^cli\/compose\/(claimTests|configNow|headScans)\.ts$/u,

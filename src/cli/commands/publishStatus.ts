@@ -1,15 +1,12 @@
 import { loadConfig } from "../../config/load.js";
 import type { HailConfig } from "../../config/types.js";
-import type { SeenRepos } from "../../core/issueStatusRead.js";
-import { readStatuses } from "../../core/statusRead.js";
 import type { StatusList } from "../../core/statusRead.js";
-import { snapshotOf } from "../../core/statusSnapshot.js";
 import { fitEnvelope, parseEnvelope } from "../../web/wire.js";
 import type { Envelope } from "../../web/wire.js";
 import { signBody, HAIL_SIGNATURE_HEADER, HAIL_TIME_HEADER } from "../../web/signature.js";
 import { parseDuration } from "../../util/duration.js";
 import type { FetchResponse } from "../../forge/transport.js";
-import { STATUS_EFFECTS, statusWords } from "../compose/status.js";
+import { readStatusViews } from "../compose/statusEnvelope.js";
 import type { Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
 import { ENV_READ_DATABASE_URL } from "./status.js";
@@ -20,15 +17,6 @@ const MIN_SECRET = 32;
 const TIMEOUT_MS = 20_000;
 /** How far the website lets two clocks be apart. */
 const MAX_CLOCK_GAP_MS = 5 * 60_000;
-
-/** The repositories one reader entry may see: those Hail serves now, and never "no filter". */
-function reposFor(config: HailConfig, wanted: "all" | readonly string[]): SeenRepos {
-  const names = wanted === "all" ? null : new Set(wanted.map((name) => name.toLowerCase()));
-  const list = Object.entries(config.repos)
-    .filter(([slug, { enabled }]) => enabled && (names === null || names.has(slug.toLowerCase())))
-    .map(([slug, { forge }]) => ({ forge, slug }));
-  return { defaultForge: config.default_forge, list };
-}
 
 type Made =
   | { readonly kind: "good"; readonly raw: string; readonly envelope: Envelope }
@@ -91,24 +79,22 @@ export const publishStatusCommand: Command = {
         `${ENV_WEBSITE_PUSH_SECRET} must be set and have at least ${String(MIN_SECRET)} characters`,
       );
 
-    const views: { readonly readers: readonly string[]; readonly list: StatusList }[] = [];
+    let envelopeWith: (most: number) => Envelope;
+    let lists: readonly StatusList[];
     try {
       const db = context.connectDb({
         ...{ connectionString: readUrl, maxConnections: 1, schema: "hail_read" },
         connectTimeoutMs: 10_000,
       });
       try {
-        // Started by hand nothing else ends a read that hangs.
-        await db.query("SET statement_timeout = 10000");
-        // All views together, so that the send still fits into the time the service gives.
-        await db.query("SET transaction_timeout = 30000");
-        const { words, issueWords } = statusWords(config);
-        const filters = push.readers.map(({ repos }) => ({ repos: reposFor(config, repos) }));
-        const lists = await readStatuses(db, filters, STATUS_EFFECTS, words, issueWords);
-        push.readers.forEach(({ accounts }, at) => {
-          const list = lists[at];
-          if (list !== undefined) views.push({ readers: accounts, list });
-        });
+        const data = await readStatusViews(
+          db,
+          config,
+          push.readers,
+          parseDuration(push.every) / 1000,
+        );
+        lists = data.lists;
+        envelopeWith = data.envelopeWith;
       } finally {
         await db.close().catch(() => undefined);
       }
@@ -116,14 +102,9 @@ export const publishStatusCommand: Command = {
       return fail("the status could not be read from the database");
     }
 
-    const everySeconds = parseDuration(push.every) / 1000;
-    // All views are from one moment, so of two reports that overlap the later one is newer in every part.
-    const readAt = new Date(Math.min(...views.map(({ list }) => list.readAt.getTime())));
-    const envelopeWith = (most: number): Envelope => ({
-      ...{ schema: 1, readAt, everySeconds },
-      views: views.map(({ readers, list }) => ({
-        ...{ readers, snapshot: snapshotOf(list, { everySeconds, most }) },
-      })),
+    const views = push.readers.flatMap(({ accounts }, at) => {
+      const list = lists[at];
+      return list === undefined ? [] : [{ readers: accounts, list }];
     });
     const whole = made(envelopeWith);
     if (whole.kind === "refused")

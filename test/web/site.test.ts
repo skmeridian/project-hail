@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 
 import type { StatusSnapshot } from "../../src/core/statusSnapshot.js";
 import { createSite } from "../../src/web/site.js";
+import { itemPage } from "../../src/web/itemPage.js";
 import type { SitePorts, Stored } from "../../src/web/site.js";
 import { signBody } from "../../src/web/signature.js";
 import { fitEnvelope } from "../../src/web/wire.js";
@@ -38,6 +39,8 @@ const entry: StatusSnapshot["pullRequests"]["entries"][number] = {
   parent: null,
   part: null,
   parts: [],
+  runs: [],
+  usage: { runs: 0, tokens: 0, costUsd: null, unpriced: 0 },
 };
 const snapshot: StatusSnapshot = {
   schema: 1,
@@ -46,6 +49,7 @@ const snapshot: StatusSnapshot = {
   worker: { state: "unknown", lastSign: null },
   pullRequests: { total: 1, shown: 1, counts: { "needs-you": 1 }, entries: [entry] },
   issues: { total: 0, shown: 0, counts: {}, entries: [] },
+  health: null,
 };
 
 function setup(
@@ -55,6 +59,7 @@ function setup(
     readonly sessionSecret?: string;
     readonly githubClientId?: string;
     readonly githubClientSecret?: string;
+    readonly directRead?: Envelope;
   } = {},
 ): {
   readonly site: ReturnType<typeof createSite>;
@@ -95,6 +100,9 @@ function setup(
         unlock();
       }
     },
+    ...(options.directRead === undefined
+      ? {}
+      : { read: () => Promise.resolve(options.directRead as Envelope) }),
     consumeSignin: (state) => {
       if (used.has(state)) return Promise.resolve(false);
       used.add(state);
@@ -152,12 +160,12 @@ function cookieHeader(
   return cookies.find((item) => item.startsWith(`${name}=`))?.split(";")[0];
 }
 
-function envelope(at: Date, account = "101"): string {
+function envelope(at: Date, account = "101", view = snapshot): string {
   return fitEnvelope((): Envelope => ({
     schema: 1,
     readAt: at,
     everySeconds: 60,
-    views: [{ readers: [account], snapshot: { ...snapshot, readAt: at } }],
+    views: [{ readers: [account], snapshot: { ...view, readAt: at } }],
   }));
 }
 
@@ -216,6 +224,200 @@ describe("website site core", () => {
     assert.match(await only("repo=octo-org%2Fwidgets"), /octo-org\/widgets#7/u);
     assert.doesNotMatch(await only("repo=octo-org%2Fgadgets"), /octo-org\/widgets#7/u);
     assert.deepEqual(app.logs, ["site.report.stored", "site.signin.done"]);
+  });
+
+  it("serves item pages from the reader's view and makes invalid, hidden and absent items identical 404s", async () => {
+    const app = setup();
+    const issue = {
+      ...entry,
+      kind: "issue" as const,
+      number: 12,
+      state: "split" as const,
+      pullRequest: 8,
+    };
+    const pr = {
+      ...entry,
+      number: 8,
+      state: "working" as const,
+      runs: Array.from({ length: 10 }, (_, index) => ({
+        job: "resolve" as const,
+        model: "safe-model",
+        effort: "high",
+        startedAt: new Date(NOW.getTime() - index * 1000),
+        endedAt: null,
+        ended: "running" as const,
+        tokens: 5,
+        costUsd: null,
+      })),
+      usage: { runs: 14, tokens: 900, costUsd: 1.25, unpriced: 2 },
+    };
+    const view = {
+      ...snapshot,
+      issues: { total: 1, shown: 1, counts: {}, entries: [issue] },
+      pullRequests: { total: 1, shown: 1, counts: {}, entries: [pr] },
+    };
+    const raw = new TextEncoder().encode(envelope(NOW, "101", view));
+    const signed = signBody(PUSH_KEY, NOW, raw);
+    await app.site({
+      method: "PUT",
+      path: "/snapshot",
+      headers: { "x-hail-time": signed.time, "x-hail-signature": signed.signature },
+      body: raw,
+    });
+    const cookie = await sessionCookie(app.site);
+    const get = (query: string, method = "GET") =>
+      app.site({ method, path: "/item", headers: { cookie, query } });
+    const detail = await get("repo=octo-org%2Fwidgets&kind=pull-request&number=8");
+    assert.equal(detail.status, 200);
+    assert.match(String(detail.body), /Pull request octo-org\/widgets#8/u);
+    assert.match(String(detail.body), /safe-model/u);
+    assert.match(String(detail.body), /merge conflict/u);
+    assert.match(String(detail.body), /The newest 10 of 14\./u);
+    assert.match(String(detail.body), /at least \$1\.25; the cost of 2 runs is not known/u);
+    assert.match(String(detail.body), /data-label="Work"/u);
+    assert.match(String(detail.body), /Built for.*issue #12/su);
+    assert.match(
+      String((await get("repo=octo-org%2Fwidgets&kind=issue&number=12")).body),
+      /Pull request<\/dt>\s*<dd><a [^>]*>#8/u,
+    );
+    const misses = await Promise.all([
+      get("repo=octo-org%2Fwidgets&kind=issue&number=99"),
+      get("repo=octo-org%2Fwidgets&kind=issue&number=0"),
+      get("repo=octo-org%2Fwidgets&kind=issue&number=-1"),
+      get("repo=octo-org%2Fwidgets&kind=issue&number=1e3"),
+      get("repo=octo-org%2Fwidgets&kind=issue&number=12abc"),
+      get("repo=octo-org%2Fwidgets&kind=issue&number=12&number=12"),
+      get("repo=hostile%3Cscript%3E&kind=issue&number=12"),
+    ]);
+    assert.ok(misses.every((answer) => answer.status === 404));
+    assert.ok(misses.every((answer) => answer.body === misses[0]?.body));
+    assert.equal((await get("repo=octo-org%2Fwidgets&kind=issue&number=12", "HEAD")).status, 200);
+    assert.equal((await get("repo=octo-org%2Fwidgets&kind=issue&number=12", "POST")).status, 405);
+    assert.match(
+      String((await app.site({ method: "GET", path: "/item", headers: {} })).body),
+      /Sign in with GitHub/u,
+    );
+    app.setNow(new Date(NOW.getTime() + 61 * 60_000));
+    const stale = await get("repo=octo-org%2Fwidgets&kind=pull-request&number=8");
+    assert.match(String(stale.body), /How things stand now is not known/u);
+    assert.doesNotMatch(String(stale.body), /What was run|safe-model/u);
+  });
+
+  it("serves the same item route from the direct reader", async () => {
+    const direct = setup({
+      directRead: {
+        schema: 1,
+        readAt: NOW,
+        everySeconds: 60,
+        views: [{ readers: ["101"], snapshot }],
+      },
+    });
+    const cookie = await sessionCookie(direct.site);
+    const result = await direct.site({
+      method: "GET",
+      path: "/item",
+      headers: { cookie, query: "repo=octo-org%2Fwidgets&kind=pull-request&number=7" },
+    });
+    assert.equal(result.status, 200);
+    assert.match(String(result.body), /Pull request octo-org\/widgets#7/u);
+  });
+
+  it("serves copy text only with a session and returns 404 for an entry outside the view", async () => {
+    const direct = setup({
+      directRead: {
+        schema: 1,
+        readAt: NOW,
+        everySeconds: 60,
+        views: [{ readers: ["101"], snapshot }],
+      },
+    });
+    assert.match(
+      String((await direct.site({ method: "GET", path: "/copy", headers: {} })).body),
+      /Sign in with GitHub/u,
+    );
+    const cookie = await sessionCookie(direct.site);
+    const copied = await direct.site({ method: "GET", path: "/copy", headers: { cookie } });
+    assert.equal(copied.status, 200);
+    assert.match(String(copied.body), /<textarea readonly[^>]*>Hail status, read /u);
+    assert.match(String(copied.body), /paste it into any AI/u);
+    const item = await direct.site({
+      method: "GET",
+      path: "/copy",
+      headers: { cookie, query: "repo=elsewhere/widgets&kind=issue&number=7" },
+    });
+    assert.equal(item.status, 404);
+  });
+
+  it("serves health from stored and direct reports with session, HEAD and method checks", async () => {
+    const healthView: StatusSnapshot = {
+      ...snapshot,
+      worker: { state: "running", lastSign: NOW },
+      health: { pauses: [], mergingStopped: true, oldestDue: null },
+    };
+    const app = setup();
+    const raw = new TextEncoder().encode(envelope(NOW, "101", healthView));
+    const signed = signBody(PUSH_KEY, NOW, raw);
+    assert.equal(
+      (
+        await app.site({
+          method: "PUT",
+          path: "/snapshot",
+          headers: { "x-hail-time": signed.time, "x-hail-signature": signed.signature },
+          body: raw,
+        })
+      ).status,
+      204,
+    );
+    const cookie = await sessionCookie(app.site);
+    const request = (site: ReturnType<typeof createSite>, method = "GET", session = cookie) =>
+      site({ method, path: "/health", headers: session === "" ? {} : { cookie: session } });
+    assert.match(String((await request(app.site)).body), /Merging is stopped by a person/u);
+    assert.match(String((await request(app.site, "GET", "")).body), /Sign in with GitHub/u);
+    assert.equal((await request(app.site, "HEAD")).status, 200);
+    assert.equal((await request(app.site, "POST")).status, 405);
+    const direct = setup({
+      directRead: {
+        schema: 1,
+        readAt: NOW,
+        everySeconds: 60,
+        views: [{ readers: ["101"], snapshot: healthView }],
+      },
+    });
+    const directCookie = await sessionCookie(direct.site);
+    assert.match(
+      String((await request(direct.site, "GET", directCookie)).body),
+      /hail kill-switch off/u,
+    );
+  });
+
+  it("escapes repository and model text on a detail page", () => {
+    const hostile = `"><script>bad()</script>`;
+    const item = {
+      ...entry,
+      repository: hostile,
+      usage: { runs: 1, tokens: 0, costUsd: null, unpriced: 1 },
+      runs: [
+        {
+          job: "review" as const,
+          model: hostile,
+          effort: null,
+          startedAt: NOW,
+          endedAt: NOW,
+          ended: "unknown" as const,
+          tokens: null,
+          costUsd: null,
+        },
+      ],
+    };
+    const view = {
+      ...snapshot,
+      pullRequests: { total: 1, shown: 1, counts: {}, entries: [item] },
+    };
+    const result = itemPage(view, item, { now: NOW });
+    assert.doesNotMatch(result, /<script|<img|onerror=/u);
+    assert.match(result, /&lt;script&gt;bad\(\)&lt;\/script&gt;/u);
+    assert.match(result, /not on record/u);
+    assert.match(result, /Model/iu);
   });
 
   it("refuses an older concurrent report after the newer one has committed", async () => {
@@ -418,6 +620,164 @@ describe("website site core", () => {
     assert.equal(cancelled, true);
   });
 
+  describe("the mail when reports stop", () => {
+    const DAY = 24 * 60 * 60_000;
+    type Mail = { from: string; to: string; subject: string; text: string };
+
+    function site(options: { mail?: boolean } = {}) {
+      const values = new Map<string, unknown>();
+      const w = { sent: [] as Mail[], alarmAt: 0, onSend: (): Promise<void> => Promise.resolve() };
+      const state = {
+        storage: {
+          get: <T>(key: string) => Promise.resolve(values.get(key) as T | undefined),
+          put: <T>(key: string, value: T) => Promise.resolve(void values.set(key, value)),
+          delete: (key: string) => Promise.resolve(values.delete(key)),
+          transaction: async <T>(work: () => Promise<T>) => await work(),
+          setAlarm: (at: number) => Promise.resolve(void (w.alarmAt = at)),
+          sql: { exec: () => ({ toArray: () => [] }) },
+        },
+      } as unknown as CloudflareDurableObjectState;
+      const env = {
+        HAIL_WEBSITE_PUSH_SECRET: PUSH_KEY,
+        ...(options.mail === false
+          ? {}
+          : {
+              HAIL_ALERT_MAIL: {
+                send: async (message: Mail) => {
+                  await w.onSend();
+                  w.sent.push(message);
+                },
+              },
+            }),
+        HAIL_WEBSITE_ALERT_FROM: "hail@example.com",
+        HAIL_WEBSITE_ALERT_TO: "operator@example.com",
+      } as unknown as CloudflareEnv;
+      const store = new HailSiteStore(state, env);
+      const report = async (signature?: string): Promise<number> => {
+        const at = new Date();
+        const raw = new TextEncoder().encode(
+          fitEnvelope(() => ({
+            schema: 1,
+            readAt: at,
+            everySeconds: 60,
+            views: [{ readers: ["101"], snapshot: { ...snapshot, readAt: at } }],
+          })),
+        );
+        const signed = signBody(PUSH_KEY, at, raw);
+        const answer = await store.fetch(
+          new Request("https://status.example.invalid/snapshot", {
+            method: "PUT",
+            headers: {
+              "x-hail-time": signed.time,
+              "x-hail-signature": signature ?? signed.signature,
+            },
+            body: raw,
+          }),
+        );
+        return answer.status;
+      };
+      return { w, values, store, report };
+    }
+
+    it("writes at the alarm, once a day, and once when a report comes", async (t) => {
+      t.mock.timers.enable({ apis: ["Date"], now: NOW.getTime() });
+      const { w, values, store, report } = site();
+      assert.equal(await report(), 204);
+      assert.equal(w.alarmAt, NOW.getTime() + 15 * 60_000);
+      t.mock.timers.setTime(w.alarmAt);
+      await store.alarm();
+      assert.equal(w.sent.length, 1);
+      assert.match(w.sent[0]?.text ?? "", /no report since 2031-03-04 12:00 UTC/u);
+      assert.doesNotMatch(w.sent[0]?.text ?? "", /octo-org|status\.example|operator@/u);
+      // The report goes after a day, and the mails go on.
+      for (let day = 1; day <= 9; day++) {
+        t.mock.timers.setTime(NOW.getTime() + 15 * 60_000 + day * DAY);
+        await store.alarm();
+      }
+      assert.equal(values.has("report"), false);
+      assert.equal(w.sent.length, 7);
+      assert.match(w.sent[6]?.text ?? "", /last mail/u);
+      // A refused report ends nothing.
+      assert.equal(await report("bad"), 401);
+      await store.alarm();
+      assert.equal(w.sent.length, 7);
+      assert.equal(await report(), 204);
+      assert.equal(w.sent.length, 7, "the answer to a report waits for no mail");
+      assert.equal(w.alarmAt, Date.now() + 60_000);
+      t.mock.timers.setTime(w.alarmAt);
+      await store.alarm();
+      await store.alarm();
+      assert.equal(w.sent.length, 8);
+      assert.match(w.sent[7]?.text ?? "", /after 9 days, 15 minutes of silence/u);
+    });
+
+    it("tries a failed mail again after ten minutes and logs only its code", async (t) => {
+      t.mock.timers.enable({ apis: ["Date"], now: NOW.getTime() });
+      const log = t.mock.method(console, "log", () => undefined);
+      const { w, store, report } = site();
+      await report();
+      t.mock.timers.setTime(w.alarmAt);
+      w.onSend = () =>
+        Promise.reject(
+          Object.assign(new Error("to operator@example.com"), { code: "E_RATE_LIMIT_EXCEEDED" }),
+        );
+      await store.alarm();
+      assert.equal(w.alarmAt, Date.now() + 10 * 60_000);
+      const lines = log.mock.calls.map((call) => String(call.arguments[0])).join("\n");
+      assert.match(lines, /site\.alert\.failed.*E_RATE_LIMIT_EXCEEDED/u);
+      assert.doesNotMatch(lines, /operator@/u);
+      w.onSend = () => Promise.resolve();
+      t.mock.timers.setTime(w.alarmAt);
+      await store.alarm();
+      assert.equal(w.sent.length, 1);
+    });
+
+    it("forgets a failed mail when a report comes before the next try", async (t) => {
+      t.mock.timers.enable({ apis: ["Date"], now: NOW.getTime() });
+      const { w, store, report } = site();
+      await report();
+      t.mock.timers.setTime(w.alarmAt);
+      w.onSend = () => Promise.reject(new Error("down"));
+      await store.alarm();
+      w.onSend = () => Promise.resolve();
+      await report();
+      assert.equal(w.alarmAt, Date.now() + 15 * 60_000);
+      t.mock.timers.setTime(Date.now() + 10 * 60_000);
+      await store.alarm();
+      assert.equal(w.sent.length, 0);
+    });
+
+    it("keeps a report that arrives while the mail is on its way", async (t) => {
+      t.mock.timers.enable({ apis: ["Date"], now: NOW.getTime() });
+      const { w, store, report } = site();
+      await report();
+      t.mock.timers.setTime(w.alarmAt);
+      w.onSend = async () => {
+        w.onSend = () => Promise.resolve();
+        assert.equal(await report(), 204);
+      };
+      await store.alarm();
+      t.mock.timers.setTime(w.alarmAt);
+      await store.alarm();
+      assert.deepEqual(
+        w.sent.map((mail) => mail.subject),
+        ["Hail has stopped reporting", "Hail is reporting again"],
+      );
+      assert.ok(w.alarmAt > Date.now() + 10 * 60_000);
+    });
+
+    it("is not woken for a mail that nobody can send", async (t) => {
+      t.mock.timers.enable({ apis: ["Date"], now: NOW.getTime() });
+      const { w, store, report } = site({ mail: false });
+      await report();
+      assert.equal(w.alarmAt, NOW.getTime() + DAY);
+      t.mock.timers.setTime(NOW.getTime() + 60 * 60_000);
+      await store.alarm();
+      assert.equal(w.alarmAt, NOW.getTime() + DAY);
+      assert.equal(w.sent.length, 0);
+    });
+  });
+
   it("clears callback cookies and consumes state exactly once", async () => {
     const app = setup();
     const signin = await app.site({ method: "GET", path: "/sign-in", headers: {} });
@@ -481,9 +841,11 @@ describe("website site core", () => {
 
   it("imports the worker and forwards through fake platform bindings", async () => {
     let passed = false;
+    let pathname = "";
     const stub = {
-      fetch: () => {
+      fetch: (request: Request) => {
         passed = true;
+        pathname = new URL(request.url).pathname;
         return Promise.resolve(new Response("ok"));
       },
     };
@@ -492,6 +854,15 @@ describe("website site core", () => {
     });
     assert.equal(await result.text(), "ok");
     assert.equal(passed, true);
+    await worker.fetch(
+      new Request(
+        "https://status.example.invalid/item?repo=octo-org%2Fwidgets&kind=issue&number=12",
+      ),
+      {
+        HAIL_SITE: { idFromName: () => ({}), get: () => stub },
+      },
+    );
+    assert.equal(pathname, "/item");
     assert.equal(typeof HailSiteStore, "function");
   });
 });

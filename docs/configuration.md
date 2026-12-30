@@ -137,7 +137,7 @@ repo octo-org/gadgets:
 | `policy`        | no       | Policy plugins supplied by the deployment.                   |
 | `supervisor`    | no       | Hot reload on long-lived hosts.                              |
 | `routing`       | no       | Which listed repositories this instance serves.              |
-| `website`       | no       | Optional website status snapshot publishing.                 |
+| `website`       | no       | Optional status site publishing or local serving.            |
 | `defaults`      | yes      | Per-repository settings applied to every repository.         |
 | `repos`         | yes      | The repositories Hail serves, each with its own overrides.   |
 
@@ -147,13 +147,18 @@ Must be `1`. A file without it, or with a version this build does not know, is r
 
 ## `website`
 
-Optional. Without `website.push` nothing is sent anywhere. A Cloudflare Worker receiver exists in `deploy/cloudflare`; it has not been uploaded or run there.
+Optional. Configure `push` to publish snapshots to the Cloudflare site, or `local` to serve the site from Hail with `hail site`. Both can be set. The Cloudflare Worker exists in `deploy/cloudflare`; it has not been uploaded or run there.
 
 ```yaml
 website:
   push:
     url: https://status.example.com/snapshot
     every: 2m
+    readers:
+      - accounts: ["1001"]
+        repos: all
+  local:
+    origin: http://localhost:8081
     readers:
       - accounts: ["1001"]
         repos: all
@@ -166,8 +171,10 @@ website:
 | `push.readers`            | none    | Who may see what. 1 to 100 entries, and each is one view of its own. Whoever is taken out sees nothing from the next report on.                                                      |
 | `push.readers[].accounts` | none    | 1 to 200 account ids (digits), all of one code host: the one the page signs people in with. An account can be in one entry only.                                                     |
 | `push.readers[].repos`    | none    | `all`, or a list of repositories under `repos`. `all` are the ones that are enabled and whose `mode` is not `off`; the others are left out of a list too.                            |
+| `local.origin`            | none    | The address people open. HTTPS, or `http://localhost:<port>` on this computer. See [the set-up](deployment.md#the-site-on-the-computer-that-runs-hail).                              |
+| `local.readers`           | none    | Who may see what, as in `push.readers`. The two lists are separate.                                                                                                                  |
 
-The command needs two settings from the environment and never takes another: `HAIL_READ_DATABASE_URL`, the [account that only reads](ask-hail.md), and `HAIL_WEBSITE_PUSH_SECRET`, at least 32 characters, which signs each report.
+`hail publish-status` needs `HAIL_READ_DATABASE_URL`, the [account that only reads](ask-hail.md), and `HAIL_WEBSITE_PUSH_SECRET`, at least 32 characters, which signs each report. `hail site` needs `HAIL_READ_DATABASE_URL` and `HAIL_WEBSITE_SESSION_SECRET`, `HAIL_WEBSITE_GITHUB_CLIENT_ID`, and `HAIL_WEBSITE_GITHUB_CLIENT_SECRET`. The origin is read from `website.local.origin`, never from the environment.
 
 ## `secrets`
 

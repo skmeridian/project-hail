@@ -59,7 +59,22 @@ GitHub does not tell Hail what a fine-grained token may do, so a worker starts w
 
 ## Publishing status to a website
 
-`hail publish-status` makes one read-only snapshot and one signed `PUT`. Its systemd service has a separate `/etc/hail/publish.env` containing only `HAIL_READ_DATABASE_URL`, `HAIL_WEBSITE_PUSH_SECRET` and `HAIL_CONFIG_FILE`; its timer starts every two minutes and does not replay missed runs. The file belongs to root with mode 0600; systemd reads it before it changes to the user. With another `website.push.every`, set the same time in the timer. Set `website.push` in the configuration as described in [configuration](configuration.md#website). A receiver exists at [`deploy/cloudflare`](../deploy/cloudflare/README.md), but it has never been uploaded to Cloudflare. The service and timer have never been installed on a host.
+A report holds names of repositories, numbers of issues and pull requests, states, reasons, times, review results, and the newest runs of each with model, effort, tokens and cost. It also says which AI programs are paused and why, whether merging is stopped, and which kind of job has been due longest. It holds no title, branch, comment, file, person, machine or raw error, and no name that you gave to an agent, a reviewer, a sign-in or a budget. `hail publish-status` makes one read-only snapshot and one signed `PUT`. Its systemd service has a separate `/etc/hail/publish.env` containing only `HAIL_READ_DATABASE_URL`, `HAIL_WEBSITE_PUSH_SECRET` and `HAIL_CONFIG_FILE`; its timer starts every two minutes and does not replay missed runs. The file belongs to root with mode 0600; systemd reads it before it changes to the user. With another `website.push.every`, set the same time in the timer. Set `website.push` in the configuration as described in [configuration](configuration.md#website). A receiver exists at [`deploy/cloudflare`](../deploy/cloudflare/README.md), but it has never been uploaded to Cloudflare. It can also [write a mail when reports stop](../deploy/cloudflare/README.md#a-mail-when-reports-stop), which notices a computer that is off. The service and timer have never been installed on a host.
+
+### The site on the computer that runs Hail
+
+`hail site` shows the same pages without Cloudflare. It reads the database itself, at most once in 10 seconds however many people look, and takes no reports. It can be used next to the site at Cloudflare.
+
+The start page lists what Hail works on. Each issue and pull request has a page of its own with everything that was run for it. An address of one that you may not see gives the same answer as one that does not exist.
+
+1. Register an OAuth app at GitHub with the callback address `http://localhost:8081/callback`. It needs no permission: it only tells who signs in.
+2. Set `website.local` as described in [configuration](configuration.md#website).
+3. Create `/etc/hail/site.env`, owned by root, mode 0600, with `HAIL_READ_DATABASE_URL`, `HAIL_WEBSITE_SESSION_SECRET` (random, at least 32 characters), `HAIL_WEBSITE_GITHUB_CLIENT_ID` and `HAIL_WEBSITE_GITHUB_CLIENT_SECRET`. Not the App key and not the main database account: the site needs neither.
+4. Install and start [`hail-site.service`](../deploy/systemd/hail-site.service), and open `http://localhost:8081`.
+
+It listens on `127.0.0.1` only and answers only for the host in `website.local.origin`. Plain HTTP is for this computer alone. For other computers put a reverse proxy that ends TLS in front, pass the `Host` header on, and use its HTTPS address as the origin and in the OAuth app. Safari keeps no sign-in over plain HTTP; use another browser there.
+
+The unit and the sign-in at the real GitHub have never been tried on a host.
 
 ## Three roles, one program
 

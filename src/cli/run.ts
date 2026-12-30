@@ -34,6 +34,7 @@ import { pollCommand } from "./commands/poll.js";
 import { repoConfirmCommand, repoListCommand } from "./commands/repo.js";
 import { runsCommand } from "./commands/runs.js";
 import { serveCommand } from "./commands/serve.js";
+import { siteCommand } from "./commands/site.js";
 import { tickCommand } from "./commands/tick.js";
 import { workerCommand } from "./commands/worker.js";
 
@@ -49,6 +50,7 @@ export const COMMANDS: readonly Command[] = [
   pollCommand,
   gcCommand,
   serveCommand,
+  siteCommand,
   breakerListCommand,
   breakerClearCommand,
   decisionsCommand,

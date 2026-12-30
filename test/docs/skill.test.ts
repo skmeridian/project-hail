@@ -34,6 +34,7 @@ const FACTS: StatusFacts = {
 const ISSUE: IssueFacts = {
   ...{
     forge: "main",
+    repoId: "4711",
     repo: "octo-org/widgets",
     issue: 12,
     state: "waiting",
@@ -88,6 +89,8 @@ describe("skills/hail-status", () => {
         issues: [],
         issueTotal: 0,
         issueCounts: new Map(),
+        work: new Map(),
+        health: null,
       },
       workers: { running: 0, withAgent: false, lastSign: NOW, stoppedCleanly: true, versions: [] },
     });

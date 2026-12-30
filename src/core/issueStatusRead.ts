@@ -37,7 +37,7 @@ export const MAX_ISSUE_READ = 1_000;
  */
 const READ_ISSUES = `
 SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
-    'forge', b.forge, 'repo', b.repo, 'issue', b.issue, 'state', b.state, 'reason', b.reason,
+    'forge', b.forge, 'repoId', b.repo_id, 'repo', b.repo, 'issue', b.issue, 'state', b.state, 'reason', b.reason,
     'hasBuildResult', b.result IS NOT NULL,
     'optedAt', b.opted_at, 'updatedAt', b.updated_at, 'nextTryAt', b.next_try_at,
     'questionAt', b.question_at, 'planNumber', b.plan_number, 'pullNumber', b.pull_number,

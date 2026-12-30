@@ -134,6 +134,62 @@ export const STATUS_PAGE_STYLE = html`<style>
     border-radius: 0.25rem;
     user-select: all;
   }
+  textarea {
+    width: 100%;
+    height: 60vh;
+    padding: 0.75rem;
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 0.5rem;
+    font: inherit;
+    font-size: 0.9rem;
+  }
+  .runs {
+    width: 100%;
+    margin: 0.5rem 0;
+    border-collapse: collapse;
+  }
+  .runs th,
+  .runs td {
+    padding: 0.35rem;
+    border: 1px solid var(--line);
+    text-align: left;
+    vertical-align: top;
+  }
+  @media (max-width: 40rem) {
+    .runs thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+    }
+    .runs,
+    .runs tbody,
+    .runs tr,
+    .runs td {
+      display: block;
+      width: 100%;
+    }
+    .runs tr {
+      margin: 0.75rem 0;
+      padding: 0.5rem;
+      border: 1px solid var(--line);
+      border-radius: 0.5rem;
+    }
+    .runs td {
+      display: grid;
+      grid-template-columns: 6rem minmax(0, 1fr);
+      gap: 0.5rem;
+      border: 0;
+    }
+    .runs td::before {
+      color: var(--soft);
+      content: attr(data-label);
+    }
+  }
 </style>`;
 
 const text = /^<style>([^]*)<\/style>$/u.exec(STATUS_PAGE_STYLE.toString())?.[1] ?? "";

@@ -11,7 +11,14 @@ const LABELLED = ago(300);
 const CHANGED = ago(20);
 
 export const factsOf = (over: Partial<IssueFacts> = {}): IssueFacts => ({
-  ...{ forge: "main", repo: "octo-org/widgets", issue: 12, state: "waiting", reason: null },
+  ...{
+    forge: "main",
+    repoId: "4711",
+    repo: "octo-org/widgets",
+    issue: 12,
+    state: "waiting",
+    reason: null,
+  },
   ...{ optedAt: LABELLED, updatedAt: CHANGED, nextTryAt: null, questionAt: null },
   ...{ planNumber: 0, pullNumber: null, parentIssue: null, part: null, parts: [] },
   ...{ waitsFor: null, attempts: 0, round: 1, held: false, job: null, agent: null },

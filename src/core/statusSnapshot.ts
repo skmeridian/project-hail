@@ -2,10 +2,11 @@
  * What every view of Hail outside the command line shows. Pure.
  *
  * It may leave the machine. So each key is written out here, and what is not
- * in this file does not get out: codes, Hail's own sentences, numbers, times
- * and names of repositories. Never a title, a branch, a comment, a file, a
- * person, a machine, or a name that the operator gave to an agent, a reviewer
- * or a budget. The one exception is `command`: it holds the command word of the
+ * in this file does not get out: codes, Hail's own sentences, numbers, times,
+ * names of repositories, and the model and effort of a run. Never a title, a
+ * branch, a comment, a file, a person, a machine, or a name that the operator
+ * gave to an agent, a reviewer, a sign-in or a budget. The one exception is
+ * `command`: it holds the command word of the
  * repository, because a person needs that word to act.
  */
 import { explainReason, publicCode } from "./statusReasons.js";
@@ -15,6 +16,10 @@ import type { StatusState } from "./status.js";
 import { ISSUE_STATUS_STATES } from "./issueStatus.js";
 import type { IssueStatusState } from "./issueStatus.js";
 import type { StatusList } from "./statusRead.js";
+import { MOST_RUNS, plainName } from "./workRuns.js";
+import type { StatusHealth } from "./statusHealth.js";
+import type { WorkRun, WorkUsage } from "./workRuns.js";
+import { formatIssueThreadKey } from "../util/threadKey.js";
 
 export interface SnapshotEntry {
   readonly repository: string;
@@ -49,6 +54,15 @@ export interface SnapshotEntry {
     readonly issue: number | null;
     readonly done: boolean;
   }[];
+  /** What was run for it, newest first. */
+  readonly runs: readonly WorkRun[];
+  readonly usage: {
+    readonly runs: number;
+    readonly tokens: number;
+    /** Of the runs whose cost is known; `unpriced` ended runs have none. */
+    readonly costUsd: number | null;
+    readonly unpriced: number;
+  };
 }
 
 export interface StatusSnapshot {
@@ -73,11 +87,15 @@ export interface StatusSnapshot {
     readonly counts: Readonly<Record<string, number>>;
     readonly entries: readonly SnapshotEntry[];
   };
+  /** Null: not known, as from a Hail that did not report it. */
+  readonly health: StatusHealth | null;
 }
 
 export interface SnapshotOptions {
   readonly everySeconds: number;
   readonly most?: number;
+  /** The most runs of one entry. */
+  readonly runMost?: number;
 }
 
 const UNKNOWN_REASON = "The reason is not known.";
@@ -107,6 +125,29 @@ function plainCommand(command: string | null): string | null {
 const MOST_REVIEWS = 10;
 const MOST_PARTS = 20;
 
+/** What a thread's runs were and used, key by key. */
+function workOf(usage: WorkUsage | undefined, most: number): Pick<SnapshotEntry, "runs" | "usage"> {
+  const runs = (usage?.runs ?? []).slice(0, most).map((run) => ({
+    job: run.job,
+    model: plainName(run.model),
+    effort: plainName(run.effort),
+    startedAt: run.startedAt,
+    endedAt: run.endedAt,
+    ended: run.ended,
+    tokens: run.tokens,
+    costUsd: run.costUsd,
+  }));
+  return {
+    runs,
+    usage: {
+      runs: usage?.runCount ?? 0,
+      tokens: usage?.tokens ?? 0,
+      costUsd: usage?.costUsd ?? null,
+      unpriced: usage?.unpriced ?? 0,
+    },
+  };
+}
+
 /** Whether a worker is running. One that signed in nowhere is still seen by the job it holds. */
 export function workerStateOf({
   entries,
@@ -129,6 +170,7 @@ export function workerStateOf({
 /** The snapshot of one read. At most `most` entries of each kind; the totals stay true. */
 export function snapshotOf(list: StatusList, options: SnapshotOptions): StatusSnapshot {
   const most = Math.max(0, Math.floor(options.most ?? 50));
+  const runMost = Math.max(0, Math.min(MOST_RUNS, Math.floor(options.runMost ?? MOST_RUNS)));
   const prEntries = list.entries.slice(0, most).map(({ facts, status }): SnapshotEntry => ({
     repository: facts.repo,
     number: facts.number,
@@ -155,6 +197,7 @@ export function snapshotOf(list: StatusList, options: SnapshotOptions): StatusSn
     parent: null,
     part: null,
     parts: [],
+    ...workOf(list.work.get(facts.threadKey), runMost),
   }));
   const issueEntries = list.issues.slice(0, most).map(({ facts, status }): SnapshotEntry => ({
     repository: facts.repo,
@@ -181,6 +224,7 @@ export function snapshotOf(list: StatusList, options: SnapshotOptions): StatusSn
     parts: facts.parts
       .slice(0, MOST_PARTS)
       .map(({ number, issue, done }) => ({ number, issue, done })),
+    ...workOf(list.work.get(formatIssueThreadKey(facts.forge, facts.repoId, facts.issue)), runMost),
   }));
   const counts = (
     states: readonly string[],
@@ -208,5 +252,18 @@ export function snapshotOf(list: StatusList, options: SnapshotOptions): StatusSn
       counts: counts(ISSUE_STATUS_STATES, list.issueCounts),
       entries: issueEntries,
     },
+    health:
+      list.health === null
+        ? null
+        : {
+            pauses: list.health.pauses.map(({ program, reason, until }) => ({
+              ...{ program, reason, until },
+            })),
+            mergingStopped: list.health.mergingStopped,
+            oldestDue:
+              list.health.oldestDue === null
+                ? null
+                : { job: list.health.oldestDue.job, since: list.health.oldestDue.since },
+          },
   };
 }

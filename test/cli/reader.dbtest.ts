@@ -1,17 +1,24 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { after, before, describe, it } from "node:test";
 
+import { composeLocalSite } from "../../src/cli/compose/localSite.js";
+import { systemClock } from "../../src/cli/compose/runtime.js";
 import { EXIT_OK, runCli } from "../../src/cli/run.js";
+import { parseConfig } from "../../src/config/parse.js";
 import { READER_SQL } from "../../scripts/reader-codes.js";
 import { connectDb } from "../../src/core/db.js";
 import type { Db } from "../../src/core/db.js";
 import { STATUS_CODES, explainReason } from "../../src/core/statusReasons.js";
 import { JOB_NEEDS } from "../../src/core/types/jobs.js";
+import { readStatusHealth } from "../../src/core/statusHealth.js";
 import { openTestDb, testDatabaseUrl } from "../core/support/testDb.js";
 import type { TestDb } from "../core/support/testDb.js";
-import { testContext } from "./support.js";
+import { minimal } from "../config/fixtures.js";
+import { githubFetch, signIn } from "../web/support/signIn.js";
+import { testContext, testRuntime } from "./support.js";
 
 const HEAD = "2b".repeat(20);
 const KEY = "octo-org/widgets#12";
@@ -187,6 +194,36 @@ describe("the reader account", () => {
       ...[HIDDEN, JSON.stringify({ text: HIDDEN })],
       JSON.stringify([{ number: 1, round: 1, issue: HIDDEN, title: HIDDEN, done: false }]),
     );
+    await run("UPDATE agent_run SET model = $1, effort = $1, failure = $1", HIDDEN);
+    await run(
+      `INSERT INTO usage_ledger (run_id, thread_key, repo, role, runner, model, state, estimated, started_at, expires_at)
+       VALUES ($1, 'octo-org/widgets#12', $1, $1, $1, $1, 'settled', true, now(), now())`,
+      HIDDEN,
+    );
+    await run(
+      `INSERT INTO breaker (scope, scope_id, reason, opened_at, until)
+       VALUES ('runner', $1, $2, now(), now() + interval '1 hour')`,
+      ...[HIDDEN, HIDDEN],
+    );
+    await run(
+      `INSERT INTO job (kind, dedupe_key, thread_key, state, available_at)
+       VALUES ($1, $1, $2, 'queued', now() - interval '1 minute')`,
+      ...[HIDDEN, KEY],
+    );
+    await run(
+      "INSERT INTO runtime_config (key, value) VALUES ('merge.kill_switch', $1::jsonb)",
+      JSON.stringify(HIDDEN),
+    );
+    const hash = createHash("md5").update(HIDDEN).digest("hex");
+    for (const [from, key] of [
+      [reader, hash],
+      [scratch.db, HIDDEN],
+    ] as const) {
+      const health = await readStatusHealth(from, new Map([[key, "codex" as const]]));
+      const [pause] = health.pauses;
+      assert.deepEqual([pause?.program, pause?.reason], ["codex", "other"]);
+      assert.deepEqual([health.mergingStopped, health.oldestDue?.job], [true, "event"]);
+    }
     for (const view of await names(views, "VIEW")) {
       const text = JSON.stringify((await reader.query(`SELECT * FROM ${view}`)).rows);
       assert.notEqual(text, "[]", view);
@@ -215,6 +252,39 @@ describe("the reader account", () => {
     assert.deepEqual(limited.pullRequests, full.pullRequests);
     assert.deepEqual([full.access, limited.access, limited.err], ["full", "read-only", ""]);
     assert.match(full.err, /can change everything.*HAIL_READ_DATABASE_URL/u);
+  });
+
+  it("is all that the status site on this computer needs", async () => {
+    const config = parseConfig(
+      minimal({
+        website: {
+          local: {
+            origin: "http://localhost:8081",
+            readers: [{ accounts: ["1001"], repos: "all" }],
+          },
+        },
+      }),
+    );
+    const { runtime } = testRuntime({
+      env: {
+        HAIL_READ_DATABASE_URL: url,
+        HAIL_WEBSITE_SESSION_SECRET: "invented session text for local tests only",
+        HAIL_WEBSITE_GITHUB_CLIENT_ID: "invented-client",
+        HAIL_WEBSITE_GITHUB_CLIENT_SECRET: "invented-client-text",
+      },
+      clock: systemClock,
+      fetch: githubFetch(1001),
+      connectDb: (options) => {
+        assert.equal(options.schema, "hail_read");
+        return connectDb({ ...options, schema: views });
+      },
+    });
+    const events: string[] = [];
+    const handle = composeLocalSite(config, runtime, (event) => events.push(event));
+    const cookie = await signIn(handle);
+    const answer = await handle({ method: "GET", path: "/", headers: { cookie } });
+    assert.equal(answer.status, 200, events.join());
+    assert.match(String(answer.body), /Sign out/u);
   });
 
   it("tells whom a merge waits for, and not which files a pull request changes", async () => {
@@ -308,6 +378,12 @@ describe("the reader account", () => {
     await run(
       `INSERT INTO agent_run (id, job_id, thread_key, shadow, role, runner, host, state, tool, tool_since)
        VALUES ('w', '2', $1, false, $2, $2, $2, 'running', $2, now()), ('b', '2', $1, false, $2, $2, $2, 'running', 'Bash', now())`,
+      ...[key, word],
+    );
+    // A model and an effort may look like this word: they are names that get out.
+    await run(
+      `INSERT INTO usage_ledger (run_id, thread_key, repo, role, runner, state, estimated, started_at, expires_at)
+       VALUES ($2, $1, $2, $2, $2, 'settled', true, now(), now())`,
       ...[key, word],
     );
     const { rows: tools } = await reader.query("SELECT tool FROM agent_run WHERE job_id = '2'");

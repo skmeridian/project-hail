@@ -47,6 +47,10 @@ What an assistant reads goes to its vendor: names of repositories, numbers of pu
 
 ## Teach an assistant
 
+### In any AI: copy the text
+
+Sign in to Hail's status site and choose **Copy for my AI** on the start page, or on one issue or pull request. Paste the read-only text into any AI and ask your question. It says when it was read, names first what needs a person, and holds no command, because your AI may be connected to tools that can act. When the last report is too old, it only says that nobody knows how things stand now.
+
 [`skills/hail-status`](../skills/hail-status/SKILL.md) is a skill in the open Agent Skills format: a file that tells an assistant to run `hail status` and how to read it. Copy the folder:
 
 | Assistant                                      | For you                                    | For one repository                     |

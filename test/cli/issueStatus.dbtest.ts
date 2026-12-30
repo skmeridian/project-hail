@@ -104,6 +104,19 @@ describe("issue status reader", () => {
        VALUES ('r1', $1, $2, false, 'plan', 'alpha', 'h', 'running', 'Grep', now())`,
       [rows[0]?.id ?? null, key],
     );
+    // One at work, one done, one whose cost Hail guessed, and one that nobody settled.
+    await owner.db.query(
+      `INSERT INTO usage_ledger (run_id, thread_key, repo, role, runner, model, state, input_tokens,
+         output_tokens, cost_usd, duration_ms, estimated, started_at, expires_at)
+       SELECT run, $1, 'octo-org/widgets', 'plan', 'alpha', 'model.v2', state, tokens, 4, 0.125, 900,
+              guessed, now() - age, now() + interval '1 hour'
+         FROM (VALUES ('r1', 'reserved', 1000, true, interval '0'),
+                      ('r0', 'settled', 17, false, interval '1 hour'),
+                      ('r-1', 'settled', 6, true, interval '2 hours'),
+                      ('r-2', 'expired', 1000, true, interval '3 hours'))
+              AS u (run, state, tokens, guessed, age)`,
+      [key],
+    );
   });
   after(async () => {
     await reader.close();
@@ -137,6 +150,20 @@ describe("issue status reader", () => {
     const [asked, , working, split] = list.issues;
     assert.equal(asked?.status.command, "bot:approve 2");
     assert.match(working?.status.doing ?? "", /Grep/u, "the key is that of formatIssueThreadKey");
+    assert.equal(working?.facts.repoId, "4711");
+    const usage = list.work.get(formatIssueThreadKey("main", "4711", 13));
+    const { runCount, tokens, costUsd, unpriced } = usage ?? {};
+    assert.deepEqual([runCount, tokens, costUsd, unpriced], [4, 31, 0.125, 2]);
+    assert.deepEqual(
+      usage?.runs.map((run) => [run.ended, run.tokens, run.costUsd]),
+      [
+        ["running", null, null],
+        ["unknown", 21, 0.125],
+        ["unknown", 10, null],
+        ["unknown", null, null],
+      ],
+    );
+    assert.ok(usage?.runs[0]?.startedAt instanceof Date);
     assert.deepEqual(split?.facts.parts, [{ number: 1, issue: 13, done: false }]);
   });
 

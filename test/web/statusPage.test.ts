@@ -21,7 +21,16 @@ const ENTRY: SnapshotEntry = {
     reviews: [],
     command: "comment: bot:retry",
   },
-  ...{ shadow: false, pullRequest: null, parent: null, part: null, parts: [], waitsFor: null },
+  ...{
+    shadow: false,
+    pullRequest: null,
+    parent: null,
+    part: null,
+    parts: [],
+    runs: [],
+    usage: { runs: 0, tokens: 0, costUsd: null, unpriced: 0 },
+    waitsFor: null,
+  },
 };
 const ISSUE: SnapshotEntry = { ...ENTRY, kind: "issue", number: 12, state: "split", command: null };
 
@@ -33,6 +42,7 @@ function snapshot(entries: readonly SnapshotEntry[], more = 0): StatusSnapshot {
   return {
     ...{ schema: 1, readAt: AT, everySeconds: 120, worker: { state: "running", lastSign: AT } },
     ...{ pullRequests: of("pull-request", more), issues: of("issue", 0) },
+    health: null,
   };
 }
 const page = (entries: readonly SnapshotEntry[], repo?: string): string =>
@@ -86,7 +96,7 @@ describe("status page", () => {
     assert.match(text, /Hail only looks/u);
     assert.match(text, /Reviews of this version internal: passed/u);
     assert.doesNotMatch(text, /asks for changes/u);
-    assert.match(text, /Parts 1: #13, done; 2: not created yet/u);
+    assert.match(text, /Parts 1: #13 , done; 2: not created yet/u);
     assert.match(text, /Waits for issue #13 .*Part 2 of issue #12/u);
   });
 
@@ -111,7 +121,8 @@ describe("status page", () => {
       ...{ now: AT, title: bad, repo: bad },
     });
     assert.doesNotMatch(text, /<script|<img|<link|<form|<[^>]*\s(?:on\w+|src)=/iu);
-    for (const [, target = ""] of text.matchAll(/href="([^"]*)"/gu)) assert.match(target, /^\?/u);
+    for (const [, target = ""] of text.matchAll(/href="([^"]*)"/gu))
+      assert.match(target, /^(?:\?.*|\/item\?.*|\/health|\/copy)$/u);
   });
 
   it("filters by the exact name of a repository", () => {
@@ -123,6 +134,32 @@ describe("status page", () => {
     assert.match(words(page(both, "octo-org")), /Nothing of this repository is on this page\./u);
     const cut = words(statusPage(snapshot(both, 3), { now: AT, repo: "octo-org" }));
     assert.match(cut, /There is more that it does not show\./u);
+  });
+
+  it("links every card to its detail page and names the active run", () => {
+    const linked = page([
+      {
+        ...ENTRY,
+        state: "working",
+        runs: [
+          {
+            job: "resolve",
+            model: "model-x",
+            effort: "high",
+            startedAt: AT,
+            endedAt: null,
+            ended: "running",
+            tokens: null,
+            costUsd: null,
+          },
+        ],
+      },
+    ]);
+    assert.match(
+      linked,
+      /href="\/item\?repo=octo-org%2Fwidgets&amp;kind=pull-request&amp;number=9"/u,
+    );
+    assert.match(words(linked), /At work: merge conflict · model-x · high/u);
   });
 
   it("says how many entries are missing", () => {

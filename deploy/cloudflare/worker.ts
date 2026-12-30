@@ -5,6 +5,15 @@ import { MAX_BYTES } from "../../src/web/wire.js";
 import type { Envelope } from "../../src/web/wire.js";
 import { viewFor } from "../../src/web/receive.js";
 import { STATUS_PAGE_CSP } from "../../src/web/statusPageStyle.js";
+import {
+  dueMail,
+  mailFailed,
+  mailSent,
+  mailText,
+  nextMailAt,
+  reportArrived,
+} from "../../src/web/silence.js";
+import type { Silence } from "../../src/web/silence.js";
 
 type Env = CloudflareEnv;
 interface StoredWire {
@@ -119,6 +128,13 @@ export class HailSiteStore {
               : { raw: raw.raw, readAt: new Date(raw.readAt), arrivedAt: new Date(raw.arrivedAt) };
           const choice = decide(stored);
           if (choice.next !== undefined) {
+            const { everySeconds } = JSON.parse(choice.next.raw) as Envelope;
+            const previous = (await this.state.storage.get<Silence>("silence")) ?? null;
+            const arrivedAt = choice.next.arrivedAt.getTime();
+            await this.state.storage.put(
+              "silence",
+              reportArrived(previous, everySeconds, arrivedAt),
+            );
             await this.state.storage.put("report", {
               raw: choice.next.raw,
               readAt: choice.next.readAt.toISOString(),
@@ -179,27 +195,63 @@ export class HailSiteStore {
   }
 
   async alarm(): Promise<void> {
-    await this.state.storage.transaction(async () => {
-      const report = await this.state.storage.get<StoredWire>("report");
-      if (
-        report !== undefined &&
-        Date.now() - new Date(report.arrivedAt).getTime() >= 24 * 60 * 60_000
-      )
-        await this.state.storage.delete("report");
-      const keys = this.state.storage.sql.exec("SELECT key, value FROM site_state").toArray();
-      for (const item of keys) {
+    try {
+      await this.state.storage.transaction(async () => {
+        const report = await this.state.storage.get<StoredWire>("report");
         if (
-          typeof item === "object" &&
-          item !== null &&
-          "key" in item &&
-          typeof item.key === "string" &&
-          "value" in item &&
-          Number(item.value) <= Date.now()
+          report !== undefined &&
+          Date.now() - new Date(report.arrivedAt).getTime() >= 24 * 60 * 60_000
         )
-          this.state.storage.sql.exec("DELETE FROM site_state WHERE key = ?", item.key);
-      }
-      await this.scheduleAlarm();
+          await this.state.storage.delete("report");
+        const keys = this.state.storage.sql.exec("SELECT key, value FROM site_state").toArray();
+        for (const item of keys) {
+          if (
+            typeof item === "object" &&
+            item !== null &&
+            "key" in item &&
+            typeof item.key === "string" &&
+            "value" in item &&
+            Number(item.value) <= Date.now()
+          )
+            this.state.storage.sql.exec("DELETE FROM site_state WHERE key = ?", item.key);
+        }
+      });
+    } catch {
+      console.log(JSON.stringify({ event: "site.cleanup.failed" }));
+    }
+    try {
+      await this.sendDueMail();
+    } catch {
+      console.log(JSON.stringify({ event: "site.alert.failed", code: "unknown" }));
+    }
+    await this.scheduleAlarm();
+  }
+
+  /** The mail leaves outside a transaction. Dying right after it may send it once more. */
+  private async sendDueMail(): Promise<void> {
+    const send = mailerOf(this.env);
+    const state = await this.state.storage.get<Silence>("silence");
+    if (send === null || state === undefined) return;
+    const mail = dueMail(state, Date.now());
+    if (mail === null) return;
+    let failure: string | null = null;
+    try {
+      await send(mailText(mail));
+    } catch (error) {
+      failure = mailCode(error);
+    }
+    await this.state.storage.transaction(async () => {
+      const current = (await this.state.storage.get<Silence>("silence")) ?? state;
+      const next = failure === null ? mailSent : mailFailed;
+      await this.state.storage.put("silence", next(current, mail, Date.now()));
     });
+    console.log(
+      JSON.stringify(
+        failure === null
+          ? { event: "site.alert.sent", kind: mail.kind }
+          : { event: "site.alert.failed", kind: mail.kind, code: failure },
+      ),
+    );
   }
 
   private async scheduleAlarm(): Promise<void> {
@@ -216,8 +268,36 @@ export class HailSiteStore {
       )
         deadlines.push(Number(item.value));
     }
-    if (deadlines.length > 0) await this.state.storage.setAlarm(Math.min(...deadlines));
+    const silence = await this.state.storage.get<Silence>("silence");
+    const mailAt = silence === undefined ? null : nextMailAt(silence);
+    // Without a mail service nothing would ever settle a due mail.
+    if (mailAt !== null && mailerOf(this.env) !== null) deadlines.push(mailAt);
+    // What is overdue waits a minute, so that a part that keeps failing cannot spin.
+    if (deadlines.length > 0)
+      await this.state.storage.setAlarm(Math.max(Date.now() + 60_000, Math.min(...deadlines)));
   }
+}
+
+function mailerOf(
+  env: Env,
+): ((mail: { readonly subject: string; readonly text: string }) => Promise<unknown>) | null {
+  const service = env.HAIL_ALERT_MAIL;
+  const from = env.HAIL_WEBSITE_ALERT_FROM;
+  const to = env.HAIL_WEBSITE_ALERT_TO;
+  if (service === undefined || !from || !to) return null;
+  return (mail) => service.send({ from, to, ...mail });
+}
+
+/** The code only: the message of the error can hold an address. */
+function mailCode(error: unknown): string {
+  if (
+    typeof error !== "object" ||
+    error === null ||
+    !("code" in error) ||
+    typeof error.code !== "string"
+  )
+    return "unknown";
+  return /^E_[A-Z_]{1,60}$/u.test(error.code) ? error.code : "unknown";
 }
 
 // Cloudflare calls the required module default entry point.
