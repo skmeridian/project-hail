@@ -155,6 +155,8 @@ When a change arrives, it is checked every minute: the person has to be on `chan
 
 A running `hail worker --mode loop` and `hail serve` look for changes every 15 seconds. They take them up by ending, and their service starts them again: a minute after the last change, five minutes after the first at the latest, and at the next look when a change with an end is over. The worker takes no new long job from then on and ends when the running ones are done; short jobs go on meanwhile. A worker whose changes were refused ends as soon as the file and the changes fit again. A process that is not a service has to be started again by you.
 
+To shut the website out at once, set `enabled: false` and restart the worker and `hail serve`: they read the file only when they start. When the stored changes cannot be read while a worker runs, it goes on with the settings it started with and logs `config.site-look.error`.
+
 ```yaml
 website:
   changes:

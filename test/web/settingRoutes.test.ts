@@ -174,6 +174,7 @@ describe("the addresses for changing settings", () => {
       await call("/settings/change", { query: path }),
       await call("/settings/change", { query: new URLSearchParams({ path: "merge.mode" }) }),
       await post("/settings/preview", { ...FORM, repo: "octo-org/secret" }),
+      await post("/settings/preview", { path: FORM.path, repo: "octo-org/secret", remove: "1" }),
       // It was theirs when they looked.
       await post(
         "/settings/confirm",
