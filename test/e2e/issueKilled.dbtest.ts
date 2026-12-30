@@ -77,11 +77,12 @@ describe(
             {
               pushes: count("POST /octo-org/widgets.git/git-receive-pack"),
               pulls: count("/pulls"),
+              labels: count("/labels"),
               merges: count("/merge"),
               onIssue: host.issue.comments.length,
               onPull: host.pull?.comments.length,
             },
-            { pushes: 2, pulls: 1, merges: 1, onIssue: 1, onPull: 3 },
+            { pushes: 2, pulls: 1, labels: 1, merges: 1, onIssue: 1, onPull: 3 },
             writes.join("\n"),
           );
           // No agent is paid twice for what was already done.
@@ -159,7 +160,11 @@ describe("a worker that is killed while an agent runs", { timeout: 900_000 }, ()
       assert.deepEqual(await item(world), [{ state: "done", pull_number: 13 }]);
       const twice = modes.flatMap((mode) => [mode, mode]);
       assert.deepEqual(await agents(world.record), [...twice, "judge"]);
-      assert.equal(writesOf(world).filter((write) => write.endsWith("/merge")).length, 1);
+      const count = (end: string) => writesOf(world).filter((write) => write.endsWith(end)).length;
+      assert.deepEqual(
+        [count("/git-receive-pack"), count("/pulls"), count("/labels"), count("/merge")],
+        [2, 1, 1, 1],
+      );
       assert.equal(host.pull?.comments.length, 3);
       assert.deepEqual(await left(world), []);
     } finally {
