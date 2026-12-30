@@ -429,9 +429,9 @@ sudo hail-admin migrate
 sudo hail-admin doctor
 ```
 
-`hail doctor` checks the database, config, repository access, agent programs, workspace, disk, worker state and backups. `hail doctor --quick` checks config, database, worker, backup when configured, disk, memory, workspace usability, work that stands still although it waits for no person, and agent and write settings. How long work may stand still says `jobs.stuck_after` (default `1d`, `0` turns this off); only repositories in `live` mode count. With a GitHub App and webhooks both also say whether events arrive, as GitHub told Hail in the last 15 minutes (`arrival`); before a worker has run there is no such line. The full check compares the clock of this computer with GitHub's. `--quick` skips repository access, the versions of the agent programs, event checks, file-secret checks, janitor, and notice checks. A start check can report missing `workspace.run_as`, directories, sudo permission, a readable protected file, `protected_hardlinks`, database authentication, or WSL Windows access. Fix every problem before starting the worker.
+`hail doctor` checks the database, config, repository access, agent programs, workspace, disk, worker state and backups. `hail doctor --quick` checks config, database, worker, backup and encrypted backup copy when configured, disk, memory, workspace usability, work that stands still although it waits for no person, and agent and write settings. How long work may stand still says `jobs.stuck_after` (default `1d`, `0` turns this off); only repositories in `live` mode count. With a GitHub App and webhooks both also say whether events arrive, as GitHub told Hail in the last 15 minutes (`arrival`); before a worker has run there is no such line. The full check compares the clock of this computer with GitHub's. `--quick` skips repository access, the versions of the agent programs, event checks, file-secret checks, janitor, and notice checks. A start check can report missing `workspace.run_as`, directories, sudo permission, a readable protected file, `protected_hardlinks`, database authentication, or WSL Windows access. Fix every problem before starting the worker.
 
-**It worked when** migration exits 0 and the only problem line of `hail doctor` is `worker`, because no worker has started yet. The only warnings allowed now are those of `events`, `janitor` and `backup`; `janitor` and `backup` go away after steps 11 and 12. `events` stays on a quiet repository until something changes there, at the latest in step 13, and is no fault. **At any other warning stop** and settle it first.
+**It worked when** migration exits 0 and the only problem line of `hail doctor` is `worker`, because no worker has started yet. The only warnings allowed now are those of `events`, `janitor`, `backup` and `backup-copy`; `janitor` and `backup` go away after steps 11 and 12. `backup-copy` goes away when its optional target is set. `events` stays on a quiet repository until something changes there, at the latest in step 13, and is no fault. **At any other warning stop** and settle it first.
 
 ## 11. Services
 
@@ -469,7 +469,7 @@ To see the status in a browser, here or anywhere, follow [step 15](#15-the-websi
 ```sh
 sudo install -d -o hail -g hail -m 0700 /var/backups/hail
 sudo install -d -o root -g root -m 0755 /usr/local/lib/hail
-sudo install -m 0755 /opt/hail/deploy/systemd/backup.mjs /usr/local/lib/hail/backup.mjs
+sudo install -m 0755 /opt/hail/deploy/systemd/backup.mjs /opt/hail/deploy/systemd/backup-copy.mjs /usr/local/lib/hail/
 sudo install -m 0644 /opt/hail/deploy/systemd/hail-backup.service /etc/systemd/system/hail-backup.service
 sudo install -m 0644 /opt/hail/deploy/systemd/hail-backup.timer /etc/systemd/system/hail-backup.timer
 sudoedit /etc/hail/hail.env
@@ -591,7 +591,60 @@ sudo cat /etc/hail/restore-counts.sql | sudo docker exec -i hail-db psql -v ON_E
 sudo docker exec hail-db psql -U postgres -d postgres -c 'DROP DATABASE hail_restore;'
 ```
 
-The restore is good when both databases report the same table counts and last migration, apart from rows that Hail wrote after the dump. Backup scripts and restore notes are in [deployment](deployment.md). A second, encrypted copy of the backup elsewhere is not built yet.
+The restore is good when both databases report the same table counts and last migration, apart from rows that Hail wrote after the dump. Backup scripts and restore notes are in [deployment](deployment.md).
+
+### A second copy in Azure (optional)
+
+The second copy protects against loss of this computer and its backup disk. It does not protect against losing the Azure account. Use a storage account for Hail backups only, a private container named `nightly`, and an app registration with a certificate. Give the app a custom role scoped to that container. Its only data action must be `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action`. Add a lifecycle rule that deletes blobs after 14 days and enable soft delete. Hail can then upload a copy, but cannot read, list, change or delete one.
+
+On another computer with OpenSSL 3, make the sealing pair. The command asks for a passphrase and protects the private key with it. Keep the private key in two separate places, and the passphrase apart from both. Without them nobody can open a copy:
+
+```sh
+openssl req -x509 -newkey rsa:3072 -keyout backup-seal-key.pem -out backup-seal.pem -days 3650 -sha256 -subj /CN=hail-backup-seal
+```
+
+Copy only `backup-seal.pem` to the Hail computer. Keep the private key and passphrase away from it. Install the certificate:
+
+```sh
+sudo install -o root -g hail -m 0640 backup-seal.pem /etc/hail/backup-seal.pem
+```
+
+On the Hail computer, make a one-year sign-in certificate. `/etc/hail/backup-signin.pem` then holds its key and its certificate and stays on this computer. Upload only `/etc/hail/backup-signin-cert.pem`, which is no secret, to the app registration:
+
+```sh
+sudo sh -c 'umask 077; openssl req -x509 -newkey rsa:3072 -noenc -keyout /etc/hail/backup-signin.pem -out /etc/hail/backup-signin-cert.pem -days 365 -sha256 -subj /CN=hail-backup-signin'
+sudo sh -c 'cat /etc/hail/backup-signin-cert.pem >> /etc/hail/backup-signin.pem'
+sudo chown root:hail /etc/hail/backup-signin.pem
+sudo chmod 0640 /etc/hail/backup-signin.pem
+```
+
+Fill in the existing lines in `/etc/hail/hail.env` with the container URL, tenant ID, app client ID, and the two certificate paths:
+
+```text
+HAIL_BACKUP_COPY_URL=https://examplestore.blob.core.windows.net/nightly
+HAIL_BACKUP_COPY_TENANT=TENANT-ID
+HAIL_BACKUP_COPY_CLIENT=CLIENT-ID
+HAIL_BACKUP_COPY_SIGNIN=/etc/hail/backup-signin.pem
+HAIL_BACKUP_COPY_SEAL_TO=/etc/hail/backup-seal.pem
+```
+
+Install the script, then start the backup service once. Its second command runs only after the database dump succeeds:
+
+```sh
+sudo install -m 0755 /opt/hail/deploy/systemd/backup-copy.mjs /usr/local/lib/hail/backup-copy.mjs
+sudo systemctl daemon-reload
+sudo systemctl start hail-backup.service
+sudo hail-admin doctor
+```
+
+Doctor should show `backup-copy` as `ok`. To open a copy, a person with access downloads its `.dump.cms` file. On a computer with the sealing private key, decrypt it and check the exit status before inspecting it:
+
+```sh
+openssl cms -decrypt -binary -inform DER -in nightly.dump.cms -inkey backup-seal-key.pem -out nightly.dump && echo opened
+pg_restore --list nightly.dump
+```
+
+The first command must print `opened`; without that word do not use the file, because the copy was changed or cut off. Try this once with a real copy before you rely on it, and delete the opened file afterwards. Each year, make the sign-in certificate again with the same commands and upload it; doctor warns when 30 days remain. All of this has been run only against an invented server, never against Azure.
 
 ## 13. First pull request in shadow
 
@@ -887,7 +940,7 @@ The scripts and units are copies, so install them again. This also sets the path
 
 ```sh
 cd /opt/hail/deploy/systemd
-sudo install -m 0755 backup.mjs watch.mjs /usr/local/lib/hail/
+sudo install -m 0755 backup.mjs backup-copy.mjs watch.mjs /usr/local/lib/hail/
 sudo install -m 0644 hail-worker@.service hail-backup.service hail-backup.timer hail-watch.service hail-watch.timer hail-watch-test.service /etc/systemd/system/
 sudo install -m 0644 hail-worker-run-as.conf /etc/systemd/system/hail-worker@agent.service.d/run-as.conf
 sudo sed -i 's#^ReadWritePaths=.*#ReadWritePaths=/home/hail-agent /var/lib/hail /var/lib/hail-signin#' /etc/systemd/system/hail-worker@agent.service.d/run-as.conf

@@ -45,6 +45,7 @@ import { servedRepos } from "../compose/startChecks.js";
 import {
   EVENT_STALE_MS,
   backupNameTime,
+  readBackupCopyRecord,
   doctorExit,
   formatDoctor,
   judgeStuck,
@@ -56,6 +57,7 @@ import {
 import type {
   AgentFacts,
   BackupFacts,
+  BackupCopyFacts,
   ForgeFacts,
   RepoAccess,
   SecretFacts,
@@ -671,6 +673,29 @@ export function installation(
         };
       } catch {
         return { state: "unreadable" };
+      }
+    },
+    async backupCopy(): Promise<BackupCopyFacts> {
+      const target = context.env["HAIL_BACKUP_COPY_URL"];
+      if (target === undefined || target.trim() === "") return { state: "unset" };
+      const dir = context.env["HAIL_BACKUP_DIR"];
+      if (dir === undefined || dir.trim() === "") return { state: "no-directory" };
+      try {
+        const record = readBackupCopyRecord(
+          await context.files.readText(path.join(dir, "copy-state.json")),
+        );
+        if (record === null) return { state: "missing" };
+        const now = context.clock.now().getTime();
+        const dumpAt = backupNameTime(record.dump);
+        if (dumpAt === null) return { state: "missing" };
+        return {
+          state: "seen",
+          copiedAgeMs: now - Date.parse(record.copiedAt),
+          dumpAgeMs: now - dumpAt.getTime(),
+          signInRemainingMs: Date.parse(record.signInEnds) - now,
+        };
+      } catch {
+        return { state: "missing" };
       }
     },
   };
