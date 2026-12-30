@@ -198,6 +198,8 @@ export async function settingRoute(ports: SettingPorts, call: SettingCall): Prom
     return whatMoves({ repo, kind, number, seen, to });
   }
   if (path === "/settings/preview") {
+    // First, or the kind of refusal would tell whether somebody changed it there.
+    if (!isTheirs(fields.get("repo") || null)) return missing;
     const read = readForm(fields, facts, now);
     if (!read.ok) {
       const back = new URLSearchParams({ path: fields.get("path") ?? "" });
