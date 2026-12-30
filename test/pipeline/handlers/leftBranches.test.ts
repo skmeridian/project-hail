@@ -67,6 +67,14 @@ describe("the branches that builds left behind", () => {
     ]);
   });
 
+  it("stay when somebody's open pull request goes into them", async () => {
+    host.setBranch(REPO, branchOf(1), OWN);
+    host.addPr({ slug: REPO.slug, headBranch: "somebody/on-top", baseBranch: branchOf(1) });
+    assert.deepEqual((await run(1)).counts, { removed: 0, kept: 1, failed: 0 });
+    assert.equal(await tip(1), OWN);
+    assert.deepEqual(notes.at(-1), [1, "has-pull-request"]);
+  });
+
   it("stay when something cannot be read, and the next one is still looked at", async () => {
     for (const op of ["repo.branchHead", "prs.list", "repo.deleteBranch"] as const) {
       notes = [];

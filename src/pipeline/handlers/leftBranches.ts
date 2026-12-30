@@ -26,8 +26,8 @@ export function leftBranchVerdict(
 
 /**
  * Invariants:
- * - It reads the branch and its pull requests right before the one write, and
- *   the code host itself compares the commit while it deletes.
+ * - It reads the branch and the pull requests from it and into it right before
+ *   the one write, and the code host itself compares the commit while it deletes.
  * - A read or a write that fails leaves the branch, and does not hold up the
  *   others. It is looked at again.
  */
@@ -45,7 +45,12 @@ export function createLeftBranchesTask(deps: {
     const tip = await host.repo.branchHead(repo, branch);
     const pulls =
       tip === commit ? await host.prs.list(repo, { headBranch: branch, state: "all" }) : [];
-    const hasPull = pulls.some((pull) => pull.headBranch === branch && !pull.headIsFork);
+    // Deleting a branch also closes the pull requests of others that go into it.
+    const into =
+      tip === commit ? await host.prs.list(repo, { baseBranch: branch, state: "open" }) : [];
+    const hasPull =
+      pulls.some((pull) => pull.headBranch === branch && !pull.headIsFork) ||
+      into.some((pull) => pull.baseBranch === branch);
     const verdict = leftBranchVerdict(left, { tip, hasPull });
     if (verdict !== "remove") return verdict;
     await host.repo.deleteBranch(repo, branch, commit);
