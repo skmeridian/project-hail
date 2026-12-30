@@ -46,10 +46,15 @@ The disk limit is in bytes, here 100 GB, and counts only for a distribution that
 wsl --update
 wsl --shutdown
 wsl --install -d Ubuntu-24.04
+```
+
+On a computer that never had WSL the first two may say that it is not installed; that is fine. Restart Windows when it asks for it, open Ubuntu, and choose a user name and a password there. Only then look at the result in PowerShell:
+
+```powershell
 wsl -l -v
 ```
 
-Restart Windows when it asks for it, and choose a user name and a password for Ubuntu when it opens. The last command shows the name of the distribution, and `2` has to stand behind it. **Where this guide says `Ubuntu` in a `wsl` command, use the name that it shows.** `wsl --shutdown` stops every distribution, so end other work there first.
+It shows the name of the distribution, and `2` has to stand behind it. **Where this guide says `Ubuntu` in a `wsl` command, use the name that it shows.** `wsl --shutdown` stops every distribution, so end other work there first.
 
 At 10 GB or less `jobs.concurrency` in step 8 stays at 1. A change of the file counts after `wsl --shutdown`. When WSL stops, Hail stops with it.
 
@@ -229,6 +234,8 @@ sudo apt-get install -y apparmor-profiles apparmor-utils
 sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
 sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 ```
+
+When the sandbox still does not start, stop here and [ask for help](https://github.com/skmeridian/project-hail/discussions). Do not lower `min_enforcement` in step 8 to get around it. In WSL these commands may change nothing, because AppArmor may not run there.
 
 With an API key instead of a subscription, skip the sign-in and type the key into `/etc/hail/hail.env` in step 7. Do not put it in a command.
 
