@@ -227,7 +227,7 @@ export function readMessage(
   publicKeys: readonly string[],
   raw: string,
   signature: string,
-  options: { readonly site: string; readonly now: Date },
+  options: { readonly sites: readonly string[]; readonly now: Date },
 ): ReadMessageResult {
   if (
     publicKeys.length < 1 ||
@@ -237,7 +237,7 @@ export function readMessage(
     return { ok: false, reason: "signature" };
   const message = parseShape(raw);
   if (message === null) return { ok: false, reason: "shape" };
-  if (message.site !== options.site) return { ok: false, reason: "site" };
+  if (!options.sites.includes(message.site)) return { ok: false, reason: "site" };
   const skew = Date.parse(message.at) - options.now.getTime();
   if (skew < -60 * 60_000) return { ok: false, reason: "too-old" };
   if (skew > 5 * 60_000) return { ok: false, reason: "from-the-future" };

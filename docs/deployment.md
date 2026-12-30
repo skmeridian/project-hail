@@ -63,7 +63,7 @@ A report holds names of repositories, numbers of issues and pull requests, state
 
 ### The site on the computer that runs Hail
 
-`hail site` shows the same pages without Cloudflare. It reads the database itself, at most once in 10 seconds however many people look, and takes no reports. It can be used next to the site at Cloudflare.
+`hail site` shows the same pages without Cloudflare. It reads the database itself, at most once in 10 seconds however many people look, and takes no reports. People can change settings and the order there too: [setup](setup.md#change-settings-on-the-website) says how. It can be used next to the site at Cloudflare.
 
 The start page lists what Hail works on. Each issue and pull request has a page of its own with everything that was run for it. An address of one that you may not see gives the same answer as one that does not exist.
 

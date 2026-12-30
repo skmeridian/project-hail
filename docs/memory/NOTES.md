@@ -1,5 +1,14 @@
 # Working notes
 
+## 2026-12-30: Doctor alerts on work with no next step
+
+- New check `stuck` of `hail doctor`, also with `--quick`, so the watcher tells it. It counts what the status calls stuck, and what waits for nobody, once it is older than `jobs.stuck_after` (default `1d`). It leaves out: issues in the line, split issues, issues with a pull request, "not now", work with a stored later look, and repositories that are not live. At most five are named.
+
+## 2026-12-30: Local status sites can hand over signed requests
+
+- Migration 264 stores the text shown for a local request. `hail_site.keep_here` applies queue and account limits, and `asked_here` exposes only requests that include that text to `hail_publisher`. The regular task accepts messages from either configured website origin. Settled changes are retained 365 days, covering the view's 30-day window.
+- `hail site` offers the pages for settings and the order. The people who may change something come from the readers of the site that asks, and `site.changes` also runs without a site at Cloudflare. It reads the settings file once at its start, so restart it after an edit. Tried from the form to the stored row with a real Postgres; GitHub was invented.
+
 ## 2026-12-29: After a restore Hail looks before it writes
 
 - Migration 263: `installation.server` and `restored_at`. `mayHaveForgotten` compares the server, the database and the timeline at the start of every process that composes a worker. For 90 days `runOnce` asks the probe of a write also when it has no row. `requireAbsent` returns at once without a row.
@@ -60,6 +69,51 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 - Keep entries short: what the state is, what comes next, what is undecided.
 - Decisions with lasting effect belong in an ADR under [`../decisions/`](../decisions/README.md); link to it from here.
 - This file is public. No names, addresses, tokens or internal identifiers.
+
+## 2026-12-29: Killed on the way from an issue to a merge
+
+- `test/e2e/issueKilled.dbtest.ts` kills a real worker after each of the nine writes and while each of the four agents runs. Every time the next worker goes on: no write is made twice, no finished agent run is paid again, the orphaned agent is ended by `hail gc`, and nothing stays on the disk.
+- Not tried: a kill in the middle of a split, and against the real code host.
+
+---
+
+## 2026-12-29: Hail follows changes from the website
+
+- `site.changes`, every minute: `src/cli/compose/siteMessage.ts` rules on one message, `siteChangesTask.ts` reads the file, the rights and the list, `PgSiteChangeStore.apply` writes the list and settles the row in one transaction. The worker then restarts by itself (`siteWatch`).
+- A message holds either settings or a new order of issues. `PgSiteChangeStore.applyOrder` writes only the order and leaves the revision of the issue, so that an agent at work on it can still store what it made.
+- The order of a pull request is kept with its thread (migration 261) and read by the merge line; "not now" also stops the merge.
+- Next: the place in line in the status, then what the website sends and shows.
+
+## 2026-12-29: What people may change on the website
+
+- `src/config/siteSettingList.ts` is the closed list, `siteSettings.ts` lays changes on top of the file and judges them. The website is assumed to be in the wrong hands: the file sets how far each limit, each question to a person and each model may go.
+- A change is judged by what is in force before and after it, per repository, with all defaults filled in.
+- `src/core/siteTree.ts` keeps them as one audited value with a revision, and `src/cli/compose/siteConfig.ts` lays them on top of the file for every command that has the database. One that does not fit makes all of them count for nothing, and no worker starts an agent until a person has looked.
+- A running worker and `hail serve` end when other settings count (`src/cli/compose/siteWatch.ts`), and their service starts them again. An agent run does not record the revision it ran with.
+- Nothing writes a change yet. The `when` rules and `budgets.limits` are left out, because the entries of a list have no lasting address.
+
+---
+
+## 2026-12-29: Hail asks GitHub whether its events arrive
+
+- `events.arrival` compares what GitHub tried to deliver with the events on record, every 15 minutes, and keeps the judgement in `event_arrival` (migration 259). Not tried against GitHub.
+- `hail doctor` reads it, also with `--quick`.
+
+## 2026-12-29: The builder is switched on
+
+State:
+
+- Issues are taken in from webhooks and by polling. `build.enabled` of a repository is the only switch, and it is off by default. Where it is off, the job of an issue ends without asking the code host.
+- The whole path exists: look, plan, split, build, open, follow. A build that is not proven waits for a person, and its cost counts in the budget of its pull request. [building.md](../building.md) says how to use it.
+- Everything was tested with an invented code host and invented agents. Nothing of it ran on the real GitHub.
+
+Next: a test that goes from a labelled issue to a merged pull request with a real database, with the worker killed at each step.
+
+---
+
+---
+
+---
 
 ## 2026-12-29: Chat apps can ask the status site
 

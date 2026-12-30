@@ -10,6 +10,7 @@ describe("config schema", () => {
     assert.equal(config.default_forge, "main");
     assert.equal(config.workspace.mode, "ephemeral");
     assert.equal(config.jobs.max_attempts, 6);
+    assert.equal(config.jobs.stuck_after, "1d");
     assert.equal(config.worker.scheduled, false);
     assert.equal(parseConfig(minimal({ worker: { scheduled: true } })).worker.scheduled, true);
     const repo = widgets(minimal());
@@ -76,6 +77,15 @@ describe("config schema", () => {
     assert.equal(tryParseSize("2KB"), 2048);
     assert.equal(tryParseSize("1GB"), 1024 ** 3);
     assert.equal(tryParseSize("9007199254740993TB"), null);
+  });
+
+  it("bounds jobs.stuck_after and accepts zero to turn it off", () => {
+    assert.equal(parseConfig(minimal({ jobs: { stuck_after: "1h" } })).jobs.stuck_after, "1h");
+    assert.equal(parseConfig(minimal({ jobs: { stuck_after: "14d" } })).jobs.stuck_after, "14d");
+    assert.equal(parseConfig(minimal({ jobs: { stuck_after: 0 } })).jobs.stuck_after, 0);
+    for (const bad of ["59m", "15d", "0s", "never"]) {
+      assertIssue(minimal({ jobs: { stuck_after: bad } }), "jobs.stuck_after", /./u);
+    }
   });
 
   it("rejects a repository slug that could forge a thread key", () => {

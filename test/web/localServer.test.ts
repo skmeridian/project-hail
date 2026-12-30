@@ -3,6 +3,7 @@ import { request } from "node:http";
 import { after, before, describe, it } from "node:test";
 
 import { createLocalSiteServer } from "../../src/web/localServer.js";
+import { SETTING_MAX_BYTES } from "../../src/web/settingRoutes.js";
 import type { SiteRequest } from "../../src/web/site.js";
 import { FakeClock } from "../fakes/clock.js";
 
@@ -13,6 +14,7 @@ describe("the server in front of the site", () => {
     origin: "http://localhost:8081",
     log: (event) => events.push(event),
     clock: new FakeClock(),
+    takesForms: true,
     handle: (asked) => {
       seen.push(asked);
       if (asked.path === "/broken") return Promise.reject(new Error("private detail"));
@@ -25,10 +27,22 @@ describe("the server in front of the site", () => {
   });
   after(() => server.close(1000));
 
-  const ask = (path: string, headers: Record<string, string> = {}, method = "GET", body = "") =>
+  const ask = (
+    path: string,
+    headers: Record<string, string> = {},
+    method = "GET",
+    body = "",
+    at = port,
+  ) =>
     new Promise<{ status: number; body: string; cookies: unknown }>((resolve, reject) => {
       const sent = request(
-        { host: "127.0.0.1", port, path, method, headers: { host: "localhost:8081", ...headers } },
+        {
+          host: "127.0.0.1",
+          port: at,
+          path,
+          method,
+          headers: { host: "localhost:8081", ...headers },
+        },
         (answer) => {
           let text = "";
           answer.setEncoding("utf8").on("data", (part: string) => (text += part));
@@ -53,13 +67,34 @@ describe("the server in front of the site", () => {
     assert.equal((await ask("/", {}, "HEAD")).body, "");
   });
 
-  it("answers for no other host and takes no body", async () => {
+  it("answers for no other host and takes no body but that of a form", async () => {
     const before = seen.length;
+    const large = "x".repeat(SETTING_MAX_BYTES + 1);
+    assert.equal((await ask("/settings", { "content-length": "3" }, "GET", "a=b")).status, 413);
+    assert.equal((await ask("/settings/preview", {}, "POST", large)).status, 413);
+    const chunked = { "transfer-encoding": "chunked" };
+    assert.equal((await ask("/settings/preview", chunked, "POST", "a=b")).status, 413);
+    const foreign = { host: "foreign.example" };
+    assert.equal((await ask("/settings/preview", foreign, "POST", "a=b")).status, 421);
     assert.equal((await ask("/", { host: "foreign.example" })).status, 421);
     assert.equal((await ask("/", { host: "localhost:80" })).status, 421);
-    assert.equal((await ask("/sign-out", {}, "POST", "text")).status, 413);
     assert.equal(seen.length, before);
+    assert.equal((await ask("/settings/preview", {}, "POST", "a=ü")).status, 200);
+    assert.equal(Buffer.from(seen.at(-1)?.body ?? []).toString(), "a=ü");
     assert.equal((await ask("/sign-out", { "content-length": "0" }, "POST")).status, 200);
+  });
+
+  it("takes no body at all while nobody can change anything", async () => {
+    const closed = createLocalSiteServer({
+      ...{ origin: "http://localhost:8081", log: () => undefined, clock: new FakeClock() },
+      ...{ takesForms: false, handle: () => assert.fail("asked") },
+    });
+    const at = await closed.listen({ host: "127.0.0.1", port: 0 });
+    try {
+      assert.equal((await ask("/settings/preview", {}, "POST", "a=b", at)).status, 413);
+    } finally {
+      await closed.close(1000);
+    }
   });
 
   it("says nothing about a failure", async () => {

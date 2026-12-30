@@ -14,7 +14,8 @@ export type PauseReason = (typeof PAUSE_REASONS)[number];
 /** The jobs that do work. `event`: something that arrived from the code host, or upkeep. */
 export const DUE_JOBS = [
   ...(["run.build-look", "run.internal-review", "run.external-review", "run.fixer"] as const),
-  ...(["run.resolve-conflict", "run.update-branch", "run.merge", "event"] as const),
+  ...(["run.resolve-conflict", "run.update-branch", "run.merge", "run.notice"] as const),
+  "event",
 ] as const;
 export type DueJob = (typeof DUE_JOBS)[number];
 

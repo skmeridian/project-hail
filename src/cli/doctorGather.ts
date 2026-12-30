@@ -51,6 +51,7 @@ export interface DoctorPorts {
   disk(): Promise<SpaceFacts>;
   memory(): Promise<SpaceFacts>;
   work(): Promise<WorkFacts>;
+  stuck(): Promise<Check | null>;
   quickSettings(): Promise<QuickSettingsFacts>;
   forges(): Promise<readonly ForgeFacts[]>;
   agents(): Promise<readonly AgentFacts[]>;
@@ -103,6 +104,15 @@ export async function gatherDoctor(ports: DoctorPorts, options: GatherOptions): 
   const checks: Check[] = [];
   let usable = false;
   let scheduledWorkerRuns = false;
+  const stuckCheck = async (): Promise<Check[]> => {
+    if (!usable) return [notChecked("stuck")];
+    try {
+      const stuck = await ports.stuck();
+      return stuck === null ? [] : [stuck];
+    } catch {
+      return [unread("stuck")];
+    }
+  };
   try {
     const config = await ports.config();
     usable = configUsable(config);
@@ -144,6 +154,7 @@ export async function gatherDoctor(ports: DoctorPorts, options: GatherOptions): 
   if (options.quick) {
     const work = await one("work", () => ports.work(), judgeWork);
     checks.push(work);
+    checks.push(...(await stuckCheck()));
     if (work.level === "problem") {
       for (const check of [disk, memory]) {
         if (check.level === "warning" && check.detail.includes("below ")) {
@@ -165,6 +176,7 @@ export async function gatherDoctor(ports: DoctorPorts, options: GatherOptions): 
     }
     return checks;
   }
+  checks.push(...(await stuckCheck()));
   const rest: readonly (readonly [string, () => Promise<readonly Check[]>])[] = [
     ["forge", () => many("forge", () => ports.forges(), judgeForges)],
     ["agent", () => many("agent", () => ports.agents(), judgeAgents)],

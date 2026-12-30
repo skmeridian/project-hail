@@ -16,6 +16,7 @@ import { schemaStatus } from "../../core/migrate.js";
 import { PgResourceStore } from "../../core/resourcesPg.js";
 import type { Queryable } from "../../core/resourcesPg.js";
 import { readStatus } from "../../core/statusRead.js";
+import { tryParseDuration } from "../../util/duration.js";
 import { PgWorkerPresenceStore } from "../../core/workerPresence.js";
 import { PgEventArrivalStore } from "../../core/eventArrivalStore.js";
 import { SHADOW_EFFECT_FLAG } from "../../forge/writeGuard.js";
@@ -46,6 +47,7 @@ import {
   backupNameTime,
   doctorExit,
   formatDoctor,
+  judgeStuck,
   grantsFromApp,
   grantsFromToken,
   needsOf,
@@ -68,6 +70,7 @@ import {
   newestWorkerStoppedCleanly,
   readLastEvents,
   readPausedRoles,
+  stuckEntriesOf,
 } from "../doctorRead.js";
 import { fileSecrets, inspectFile } from "../doctorFiles.js";
 import { layer } from "../compose/siteConfig.js";
@@ -278,6 +281,16 @@ export function installation(
         oldestDueAt: row?.due_at ?? null,
         now: row?.now ?? context.clock.now(),
       };
+    },
+    async stuck() {
+      if (loaded === null) return null;
+      const after = loaded.jobs.stuck_after;
+      const afterMs = after === 0 || after === "0" ? 0 : (tryParseDuration(after) ?? 0);
+      if (afterMs === 0) return null;
+      const list = await readStatus(await open(), { repos: null }, EFFECTS);
+      const config = loaded;
+      const entries = stuckEntriesOf(list, (repo) => routeRepo(config, repo) === "live");
+      return judgeStuck(entries, afterMs, list.readAt);
     },
     async quickSettings(): Promise<QuickSettingsFacts> {
       const base = await open();

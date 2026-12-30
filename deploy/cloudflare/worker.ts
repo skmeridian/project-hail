@@ -189,6 +189,8 @@ export class HailSiteStore {
                 this.state.storage.transaction(async () => {
                   const { sql } = this.state.storage;
                   const at = change.at.getTime();
+                  const known = sql.exec("SELECT 1 FROM change WHERE id = ?", change.id).toArray();
+                  if (known.length > 0) return "kept";
                   const [count] = sql
                     .exec(
                       `SELECT COALESCE(SUM(state = 'waiting'), 0) AS waiting,

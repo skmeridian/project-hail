@@ -2,18 +2,14 @@ import { loadConfig } from "../../config/load.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db } from "../../core/db.js";
 import type { StatusList } from "../../core/statusRead.js";
-import { fitEnvelope, parseEnvelope, wrongFact } from "../../web/wire.js";
+import { fitEnvelope, parseEnvelope } from "../../web/wire.js";
 import type { Envelope } from "../../web/wire.js";
 import { signBody, HAIL_SIGNATURE_HEADER, HAIL_TIME_HEADER } from "../../web/signature.js";
 import { MAX_ANSWER_BYTES, parseAnswer } from "../../web/changeAnswer.js";
 import { parseDuration } from "../../util/duration.js";
 import type { FetchResponse } from "../../forge/transport.js";
 import { readStatusViews } from "../compose/statusEnvelope.js";
-import { siteFactsOf } from "../compose/siteFacts.js";
-import type { SiteChangeRow } from "../compose/siteFacts.js";
-import { parseSiteTree } from "../../core/siteTree.js";
-import type { SiteTreeRead } from "../../core/siteTree.js";
-import type { JsonValue } from "../../core/types/json.js";
+import { readSiteFacts } from "../compose/siteFacts.js";
 import type { Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
 import { ENV_READ_DATABASE_URL } from "./status.js";
@@ -103,20 +99,6 @@ function whyUnsigned(headers: FetchResponse["headers"], now: Date): string {
   return `this computer's clock is ${minutes} minutes ${gap > 0 ? "ahead of" : "behind"} the website's`;
 }
 
-/** The stored changes, and what became of the messages of the last day. */
-async function readSiteRows(
-  db: Db,
-): Promise<{ readonly tree: SiteTreeRead; readonly rows: readonly SiteChangeRow[] }> {
-  const stored = await db.query<{ readonly value: JsonValue }>(
-    "SELECT value FROM hail_site.runtime_config",
-  );
-  const { rows } = await db.query<SiteChangeRow>(
-    `SELECT id, state, reason, received_at, settled_at FROM hail_site.site_change
-      WHERE received_at > now() - interval '1 day' ORDER BY received_at DESC, id LIMIT 500`,
-  );
-  return { tree: parseSiteTree(stored.rows[0]?.value ?? null), rows };
-}
-
 /** `hail publish-status`: reads each configured view once and sends one signed report. */
 export const publishStatusCommand: Command = {
   path: ["publish-status"],
@@ -170,11 +152,13 @@ export const publishStatusCommand: Command = {
         envelopeWith = data.envelopeWith;
         if (config.website?.changes?.enabled === true) {
           try {
-            const facts = siteFactsOf({
-              ...{ raw: rawConfig, file: config, now: clock.now() },
-              ...(await readSiteRows(db)),
-            });
-            const wrong = wrongFact(facts);
+            const { facts, wrong } = await readSiteFacts(
+              db,
+              rawConfig,
+              config,
+              push.readers,
+              clock.now(),
+            );
             // One bad value must not make the page say that Hail is silent.
             if (wrong === null)
               envelopeWith = (most, runMost) => ({

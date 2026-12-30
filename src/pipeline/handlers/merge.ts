@@ -5,6 +5,7 @@ import { releaseUnsent, writeModeOf } from "../../forge/writeGuard.js";
 import { openPush } from "../gate/hostRules.js";
 import { planMerge } from "../merge/plan.js";
 import { interpretMergeResult, resumeMerge } from "../merge/result.js";
+import { NOT_NOW_REASON } from "./mergeTurn.js";
 import type { MergeMode, MergePlan, MergeRefusal } from "../merge/types.js";
 import { DEFAULT_MAX_COMMENT_CHARS, guardOutbound } from "../outboundGuard.js";
 import type { Blocker } from "../types.js";
@@ -502,7 +503,7 @@ async function stillOwned({ deps, scope }: MergeRun): Promise<void> {
 
 /**
  * The end of the last look, and what is asked again right before the request
- * leaves: ownership, the kill switch, consent with the full stop, the base
+ * leaves: ownership, the kill switch, a "not now", consent with the full stop, the base
  * branch, the holds and new comments. Answers null when the merge may go. It must send nothing: a
  * write in here would wait for the one it is asked for.
  */
@@ -511,6 +512,8 @@ async function finalReads(run: MergeRun, base: string | null): Promise<StageOutc
   await stillOwned(run);
   // The gate owns what is said about the switch.
   if (await deps.facts.killSwitch()) return replan(run, head, KILL_SWITCH_REASON);
+  // A person can have said so since the gate looked. The gate waits for as long as it stands.
+  if ((await deps.mergeLine?.notNow(threadKey)) === true) return replan(run, head, NOT_NOW_REASON);
   const withheld = await consentStop(deps, ctx, EVENT, scope.pr);
   if (withheld !== null) return withheld;
   // The description is read again for this: a hold may have been written since the facts were read.

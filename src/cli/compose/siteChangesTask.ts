@@ -12,8 +12,10 @@ import type { SiteRefusal } from "../../util/siteRefusal.js";
 
 export const SITE_CHANGES_TASK_ID = "site.changes";
 export const SITE_CHANGES_EVERY_MS = 60_000;
-/** How many messages one run looks at. */
+/** How many of them are settled in one run. */
 const MOST = 20;
+/** As many as can wait. One whose rights cannot be read must not hide the ones behind it. */
+const MOST_READ = 200;
 
 /** The configuration file as it is on disk now. */
 export type SettingsFile = () => Promise<{ readonly raw: unknown; readonly config: HailConfig }>;
@@ -47,7 +49,7 @@ export function createSiteChangesTask({
     id: SITE_CHANGES_TASK_ID,
     needs: [],
     async run({ clock, log, signal }) {
-      const rows = await store.waiting(MOST);
+      const rows = await store.waiting(MOST_READ);
       if (rows.length === 0) return { summary: "no change from the website waits" };
       let file;
       try {
@@ -59,8 +61,10 @@ export function createSiteChangesTask({
       }
       const { raw, config } = file;
       const keys = config.website?.changes?.public_keys ?? [];
-      const site =
-        config.website?.push === undefined ? "" : new URL(config.website.push.url).origin;
+      const sites = [
+        ...(config.website?.push === undefined ? [] : [new URL(config.website.push.url).origin]),
+        ...(config.website?.local === undefined ? [] : [config.website.local.origin]),
+      ];
       const ids = new Map<string, string>();
       const asked = new Map<string, Promise<ForgePermission | "unread">>();
       const ask = (slug: string, account: string): Promise<ForgePermission | "unread"> => {
@@ -100,9 +104,9 @@ export function createSiteChangesTask({
 
       const counts = { applied: 0, refused: 0, waiting: 0 };
       for (const { id, raw: text, signature } of rows) {
-        if (signal.aborted) break;
+        if (signal.aborted || counts.applied + counts.refused >= MOST) break;
         const now = clock.now();
-        const read = readMessage(keys, text, signature, { site, now });
+        const read = readMessage(keys, text, signature, { sites, now });
         // Of a message that is not the website's own, nothing is told but that.
         const message = read.ok ? read.message : null;
         const tree = await readTree();

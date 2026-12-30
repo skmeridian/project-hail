@@ -403,6 +403,10 @@ describe("website site core", () => {
     assert.equal(authUrl.searchParams.has("scope"), false);
     assert.match(String(signin.headers["set-cookie"]), /HttpOnly/u);
     assert.match(String(signin.headers["set-cookie"]), /Path=\/; HttpOnly; Secure; SameSite=Lax/u);
+    // Only looking at the way back must not use it up.
+    const looked = { cookie, query: `code=one&state=${state}` };
+    const head = await app.site({ method: "HEAD", path: "/callback", headers: looked });
+    assert.equal(head.status, 405);
     const callback = await app.site({
       method: "GET",
       path: "/callback",

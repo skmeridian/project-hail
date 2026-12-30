@@ -159,11 +159,13 @@ EOF
 
 ## 6. Sign in the agents
 
-Install the agent CLIs that you will use for all users of the machine. With npm, for the two that the configuration below names:
+Install the agent CLIs that you will use for all users of the machine. With npm, for the two that the configuration below names, in the versions that Hail was tried with:
 
 ```sh
-sudo npm install -g @anthropic-ai/claude-code @openai/codex
+sudo npm install -g @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0
 ```
+
+This runs code of these packages as root, so name a version that you chose, also for a later update. Hail pauses an agent whose program is too old for it; `hail breaker list` shows that.
 
 Open a shell as `hail-agent`: `sudo -iu hail-agent` on the machine itself and in WSL, or `ssh hail-agent@HOST` from another machine, where `HOST` is the address of this one. The sign-in belongs to this account. It cannot read the App key under `/etc/hail`.
 
@@ -367,7 +369,7 @@ sudo hail-admin migrate
 sudo hail-admin doctor
 ```
 
-`hail doctor` checks the database, config, repository access, agent programs, workspace, disk, worker state and backups. `hail doctor --quick` checks config, database, worker, backup when configured, disk, memory, workspace usability, and agent and write settings. With a GitHub App and webhooks both also say whether events arrive, as GitHub told Hail in the last 15 minutes (`arrival`); before a worker has run there is no such line. The full check compares the clock of this computer with GitHub's. `--quick` skips repository access, the versions of the agent programs, event checks, file-secret checks, janitor, and notice checks. A start check can report missing `workspace.run_as`, directories, sudo permission, a readable protected file, `protected_hardlinks`, database authentication, or WSL Windows access. Fix every problem before starting the worker.
+`hail doctor` checks the database, config, repository access, agent programs, workspace, disk, worker state and backups. `hail doctor --quick` checks config, database, worker, backup when configured, disk, memory, workspace usability, work that stands still although it waits for no person, and agent and write settings. How long work may stand still says `jobs.stuck_after` (default `1d`, `0` turns this off); only repositories in `live` mode count. With a GitHub App and webhooks both also say whether events arrive, as GitHub told Hail in the last 15 minutes (`arrival`); before a worker has run there is no such line. The full check compares the clock of this computer with GitHub's. `--quick` skips repository access, the versions of the agent programs, event checks, file-secret checks, janitor, and notice checks. A start check can report missing `workspace.run_as`, directories, sudo permission, a readable protected file, `protected_hardlinks`, database authentication, or WSL Windows access. Fix every problem before starting the worker.
 
 **It worked when** migration exits 0 and the only problem line of `hail doctor` is `worker`, because no worker has started yet. The only warnings allowed now are those of `events`, `janitor` and `backup`; `janitor` and `backup` go away after steps 11 and 12. `events` stays on a quiet repository until something changes there, at the latest in step 13, and is no fault. **At any other warning stop** and settle it first.
 
@@ -457,7 +459,32 @@ form-string = "subject=Hail needs a look"
 form = "text=<-"
 ```
 
-The last line sends the message that the watcher writes to the command. Run the test unit before enabling the timer.
+The last line sends the message that the watcher writes to the command.
+
+**With Cloudflare instead.** This needs a domain at Cloudflare. Mail to verified addresses is free on every plan; Cloudflare still calls sending a beta.
+
+1. In the dashboard under Compute, Email Service, Email Sending, choose **Onboard Domain**. This adds DNS records under `cf-bounce`, and a DMARC record with `p=reject` if the domain has none. That record also applies to mail the domain sends elsewhere, so when the domain already has mail elsewhere, set up only a subdomain such as `hail.example.com`, if the dashboard offers it, and read the records it shows before you confirm.
+2. Under Email Service, Email Routing, Destination Addresses, enter the address that is to get the warnings. Open the mail that arrives there and choose **Verify email address**. Do not switch on or repair Email Routing itself for a domain whose mail is elsewhere: its MX records must stay as they are.
+3. Under Manage account, Account API tokens, create a token with one account permission: **Email Sending**, **Edit**. Cloudflare has no narrower one for sending, and it can send from every domain set up for sending in the account. Give it an end date, and limit it to your IP address if that stays the same. Write down the end date: after it no warning arrives.
+4. Create the two files as above, but type this into `/etc/hail/alert-curl.conf`. The token goes there and nowhere else:
+
+```text
+fail
+silent
+max-time = 20
+url = "smtps://smtp.mx.cloudflare.net:465"
+user = "api_token:YOUR-TOKEN"
+mail-from = "SENDER"
+mail-rcpt = "RECEIVER"
+header = "From: SENDER"
+header = "To: RECEIVER"
+header = "Subject: Hail needs a look"
+form = "=<-;type=text/plain;encoder=quoted-printable"
+```
+
+`SENDER` is any address on the domain from step 1, `RECEIVER` the verified one; write only the address, without a name. These lines were tried against an invented mail server, not yet at Cloudflare. If the test message does not arrive, look in the junk folder too.
+
+Whichever service you use, run the test unit before enabling the timer.
 
 ```sh
 sudo systemctl daemon-reload
@@ -589,7 +616,7 @@ Optional. It shows what `hail status` shows, in a browser and on a phone. Do it 
 | --------------- | --------------------------------- | -------------------------------------------------------------------------- |
 | Opens           | only in a browser on this machine | from anywhere, also on a phone                                             |
 | Needs           | a GitHub account for each person  | the same, and a Cloudflare account                                         |
-| Change settings | no                                | yes, when you switch it on                                                 |
+| Change settings | yes, when you switch it on        | yes, when you switch it on                                                 |
 | What leaves     | nothing                           | [a report every two minutes](deployment.md#publishing-status-to-a-website) |
 
 You can have both. **Nobody has run B at the real Cloudflare yet,** only in a simulator on one computer, and nobody has tried signing in with the real GitHub in A or B. If a step does not do what it says here, [tell us](https://github.com/skmeridian/project-hail/issues).
@@ -716,7 +743,17 @@ Three things can be added, each off until you do it:
 
 ### Change settings on the website
 
-Only with B. The site signs every change with a key, and Hail follows only what that key has signed and the settings file allows. In the folder `deploy/cloudflare`:
+The site signs every change with a key, and Hail follows only what that key has signed and the settings file allows.
+
+**For A, on this computer.** The login of the site may only read so far. These commands let it hand over changes too, and make the key:
+
+```sh
+sudo docker exec hail-db psql -q -v ON_ERROR_STOP=1 -U postgres -d hail -c 'GRANT hail_publisher TO hail_site_login'
+node -e 'const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519"); const text = (key, type) => key.export({ format: "der", type }).subarray(-32).toString("base64url"); console.log(`ed25519-private:${text(privateKey, "pkcs8")}\ned25519-public:${text(publicKey, "spki")}`)' | sudo sh -c 'umask 077; cat > /etc/hail/change-key'
+sudo sh -c 'printf "HAIL_WEBSITE_CHANGES=on\nHAIL_WEBSITE_CHANGE_KEY=%s\n" "$(head -n 1 /etc/hail/change-key)" >> /etc/hail/site.env; tail -n 1 /etc/hail/change-key; rm /etc/hail/change-key'
+```
+
+**For B, at Cloudflare.** In the folder `deploy/cloudflare`:
 
 ```sh
 (umask 077; node -e 'const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519"); const text = (key, type) => key.export({ format: "der", type }).subarray(-32).toString("base64url"); console.log(`ed25519-private:${text(privateKey, "pkcs8")}\ned25519-public:${text(publicKey, "spki")}`)' > change-key)
@@ -726,7 +763,7 @@ tail -n 1 change-key
 rm change-key
 ```
 
-The line that is printed is the public half; it is no secret. Put it into `/etc/hail/hail.config.yaml`, in the same `website` block:
+In both cases the line that is printed is the public half; it is no secret. With A and B you have two, and `public_keys` takes both. Put it into `/etc/hail/hail.config.yaml`, in the same `website` block:
 
 ```yaml
 website:
@@ -738,9 +775,9 @@ website:
       build.attempts: 4
 ```
 
-Without an entry under `max` a limit can only be lowered on the website. [Configuration](configuration.md#website) lists what else can be allowed. Then run `sudo hail-admin config check` and `sudo systemctl restart hail-worker@agent`, which waits for the running job.
+Without an entry under `max` a limit can only be lowered on the website. [Configuration](configuration.md#website) lists what else can be allowed. Then run `sudo hail-admin config check` and `sudo systemctl restart hail-worker@agent`, which waits for the running job. For A also run `sudo systemctl restart hail-site`.
 
-**It worked when** the start page has a link Settings after the next report. Change something small there, and see under "Earlier changes" that Hail took it over. It can take a few minutes.
+**It worked when** the start page has a link Settings, for B after the next report. Change something small there, and see under "Earlier changes" that Hail took it over. It can take a few minutes.
 
 ### Switch it off
 

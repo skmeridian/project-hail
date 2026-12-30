@@ -76,7 +76,13 @@ export async function readSiteTree(db: Db): Promise<SiteTreeRead> {
       SITE_TREE_KEY,
     ]),
   );
-  return parseSiteTree(rows[0]?.value ?? null);
+  return siteTreeOf(rows);
+}
+
+/** Of the row under the key, or none. A row that holds nothing is no missing row: something wrote it. */
+export function siteTreeOf([row]: readonly { readonly value: JsonValue }[]): SiteTreeRead {
+  if (row === undefined) return { state: "none" };
+  return row.value === null ? { state: "unreadable" } : parseSiteTree(row.value);
 }
 
 /**

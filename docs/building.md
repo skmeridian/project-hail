@@ -29,6 +29,8 @@ A maintainer puts the label `bot:build` on an issue. Nobody else can start a bui
 
 The text counts as it stood when the label was set. When somebody who is not a maintainer edits it afterwards, Hail waits until a maintainer takes the label off and sets it again, or the approved text is back.
 
+A maintainer who wants something else changes the title or the description: Hail then plans again. Comments are read when a plan is made. One that is written during or after that changes nothing by itself, unless it starts with one of the commands below.
+
 ## What happens
 
 1. **Waiting.** One build runs at a time in a repository, and at most `build.max_open_prs` pull requests of Hail are open. The order is: the top label, `P0` to `P3`, bugs, then the longest waiting.

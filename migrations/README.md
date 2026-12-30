@@ -111,6 +111,7 @@ The numbers below `100` belong to the core store (queue, threads, effects, waits
 | `261_thread_order.sql`           | `thread`: the place in the merge line that a person gave a pull request, and who gave it                                                                                                          | `src/core/siteChanges.ts`, `stores/mergeLine.ts`        |
 | `262_build_item_place.sql`       | Stores the current place of each startable issue in its repository line; null outside the line.                                                                                                   | `src/core/buildItemsPg.ts`                              |
 | `263_installation_server.sql`    | `installation`: the database that holds the tables, and when they were last found in another one                                                                                                  | `src/core/installation.ts`                              |
+| `264_site_change_here.sql`       | Adds the bounded `site_change.before` text seen by a person asking at this computer                                                                                                               | `src/core/siteChanges.ts`                               |
 
 ## Status
 

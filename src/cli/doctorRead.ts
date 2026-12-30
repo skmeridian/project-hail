@@ -3,14 +3,17 @@
  * deliveries are the ones polling records; everything else arrived as a webhook.
  */
 import type { Queryable } from "../core/db.js";
+import type { StatusList } from "../core/statusRead.js";
+import { formatIssueThreadKey } from "../util/threadKey.js";
+import type { StuckEntry } from "./doctor.js";
 
-/** The newest presence row alone decides whether the last worker stopped cleanly. */
+/** The worker seen last alone decides whether the last worker stopped cleanly. */
 export function newestWorkerStoppedCleanly(
-  workers: readonly { readonly startedAt: Date; readonly endedAt: Date | null }[],
+  workers: readonly { readonly lastSeenAt: Date; readonly endedAt: Date | null }[],
 ): boolean {
   const newest = workers.reduce<(typeof workers)[number] | undefined>(
     (latest, worker) =>
-      latest === undefined || worker.startedAt > latest.startedAt ? worker : latest,
+      latest === undefined || worker.lastSeenAt > latest.lastSeenAt ? worker : latest,
     undefined,
   );
   return newest?.endedAt != null;
@@ -93,4 +96,36 @@ export async function readPausedRoles(
   return [...roles]
     .filter(([, ids]) => ids.size > 0 && (everything || [...ids].every((id) => paused.has(id))))
     .map(([role]) => role);
+}
+
+/** Where an issue moves by a step of its own. In the line, split or with a pull request it waits for others. */
+const OWN_STEPS: ReadonlySet<string> = new Set(["planning", "building", "opening"]);
+
+/** Every pull request and issue of a status, as the check for work that stands still needs it. */
+export function stuckEntriesOf(
+  list: StatusList,
+  isLive: (repo: string) => boolean,
+): readonly StuckEntry[] {
+  return [
+    ...list.entries.map(({ facts, status }) => ({
+      name: facts.threadKey,
+      live: isLive(facts.repo),
+      stuck: status.state === "stuck",
+      who: status.who,
+      since: status.since,
+      over: status.state === "merged" || status.state === "closed" || status.state === "off",
+      notNow: facts.order?.kind === "not-now",
+      nextLookAt: status.next?.at ?? null,
+    })),
+    ...list.issues.map(({ facts, status }) => ({
+      name: formatIssueThreadKey(facts.forge, facts.repoId, facts.issue),
+      live: isLive(facts.repo),
+      stuck: status.state === "stuck",
+      who: status.who,
+      since: status.since,
+      over: status.state !== "stuck" && !OWN_STEPS.has(facts.state),
+      notNow: facts.order?.kind === "not-now",
+      nextLookAt: status.nextLookAt,
+    })),
+  ];
 }

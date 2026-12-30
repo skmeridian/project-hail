@@ -43,6 +43,7 @@ export const QUICK_IDS = [
   "disk",
   "memory",
   "work",
+  "stuck",
   "agents",
   "writes",
 ] as const;
@@ -220,6 +221,57 @@ export function judgeQuickSettings(facts: QuickSettingsFacts): Check[] {
         : "the kill switch is off",
     ),
   ];
+}
+
+/** What `hail status` says of a pull request or an issue, with its safe thread name. */
+export interface StuckEntry {
+  readonly name: string;
+  readonly live: boolean;
+  /** The status itself says that it is stuck, whoever has to look at it. */
+  readonly stuck: boolean;
+  readonly who: string;
+  readonly since: Date | null;
+  /** Finished, or something else has to move first. */
+  readonly over: boolean;
+  readonly notNow: boolean;
+  readonly nextLookAt: Date | null;
+}
+
+/** Work that did not move for longer than it may, and that waits for no person. */
+export function judgeStuck(
+  entries: readonly StuckEntry[],
+  afterMs: number,
+  now: Date,
+): Check | null {
+  if (afterMs === 0) return null;
+  const stuck = entries
+    .filter(
+      (entry) =>
+        !entry.over &&
+        entry.live &&
+        (entry.stuck || entry.who === "nobody") &&
+        !entry.notNow &&
+        entry.since !== null &&
+        (entry.nextLookAt === null || entry.nextLookAt.getTime() <= now.getTime()) &&
+        now.getTime() - entry.since.getTime() > afterMs,
+    )
+    .sort(
+      (a, b) =>
+        (a.since?.getTime() ?? 0) - (b.since?.getTime() ?? 0) || a.name.localeCompare(b.name),
+    );
+  if (stuck.length === 0) return line("stuck", "ok", "nothing has stood still for too long");
+  const listed = stuck
+    .slice(0, 5)
+    .map(
+      ({ name, since }) =>
+        `${name} (${ageOf(now.getTime() - (since?.getTime() ?? now.getTime()))})`,
+    );
+  return line(
+    "stuck",
+    "problem",
+    `${String(stuck.length)} pull request(s) or issue(s) stand still, and Hail waits for no person there: ${listed.join(", ")}`,
+    stuck.map(({ name }) => subject("id", name)),
+  );
 }
 
 /** Due work is stuck only when no job has progressed and no claimed job is beating. */

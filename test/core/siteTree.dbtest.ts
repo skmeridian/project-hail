@@ -30,6 +30,16 @@ describe("resetSiteTree", () => {
     assert.deepEqual(audit[0]?.newValue, { version: 1, revision: 5, changes: [] });
   });
 
+  it("does not take a row that holds nothing for a missing one", async () => {
+    await testDb.db.query("DELETE FROM runtime_config WHERE key = 'site.settings'");
+    assert.deepEqual(await readSiteTree(testDb.db), { state: "none" });
+    await testDb.db.query(
+      "INSERT INTO runtime_config (key, value) VALUES ('site.settings', 'null'::jsonb)",
+    );
+    assert.deepEqual(await readSiteTree(testDb.db), { state: "unreadable" });
+    await testDb.db.query("DELETE FROM runtime_config WHERE key = 'site.settings'");
+  });
+
   it("takes away what nobody can read, with a revision above every earlier one", async () => {
     const store = new PgRuntimeConfigStore(testDb.db);
     for (const [bad, least] of [

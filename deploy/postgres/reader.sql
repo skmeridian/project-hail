@@ -75,14 +75,57 @@ REVOKE ALL ON FUNCTION hail_site.keep(uuid, text, text) FROM hail_reader;
 GRANT USAGE ON SCHEMA hail_site TO hail_publisher;
 GRANT EXECUTE ON FUNCTION hail_site.keep(uuid, text, text) TO hail_publisher;
 
+-- The same for the site on this computer, which has no store of its own.
+CREATE OR REPLACE FUNCTION hail_site.keep_here(change_id uuid, change_raw text, change_signature text, change_before text)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+  change_account text;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('hail.site_change.queue', 0));
+  IF EXISTS (SELECT 1 FROM site_change WHERE id = change_id) THEN
+    RETURN 'kept';
+  END IF;
+  change_account := change_raw::jsonb ->> 'account';
+  IF (SELECT count(*) FROM site_change
+      WHERE before IS NOT NULL AND state = 'waiting' AND received_at > now() - interval '1 hour') >= 50
+     OR (SELECT count(*) FROM site_change WHERE state = 'waiting') >= 200 THEN
+    RETURN 'full';
+  END IF;
+  IF (SELECT count(*) FROM site_change
+      WHERE before IS NOT NULL AND received_at > now() - interval '1 hour'
+        -- Another row may hold a text that is no JSON, and must not stop this one.
+        AND CASE WHEN before IS NOT NULL THEN raw::jsonb ->> 'account' END = change_account) >= 20 THEN
+    RETURN 'too-many';
+  END IF;
+  INSERT INTO site_change (id, raw, signature, before)
+    VALUES (change_id, change_raw, change_signature, COALESCE(change_before, '[]'))
+    ON CONFLICT (id) DO NOTHING;
+  RETURN 'kept';
+END
+$$;
+DO $$
+BEGIN
+  EXECUTE format('ALTER FUNCTION hail_site.keep_here(uuid, text, text, text) SET search_path = %I, pg_temp', current_schema());
+END
+$$;
+REVOKE ALL ON FUNCTION hail_site.keep_here(uuid, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION hail_site.keep_here(uuid, text, text, text) FROM hail_reader;
+GRANT EXECUTE ON FUNCTION hail_site.keep_here(uuid, text, text, text) TO hail_publisher;
+
 -- Publisher-only configuration and outcome facts. Raw signed requests stay hidden.
 CREATE OR REPLACE VIEW hail_site.runtime_config AS
   SELECT key, value FROM runtime_config WHERE key = 'site.settings';
 CREATE OR REPLACE VIEW hail_site.site_change AS
   SELECT id, state, reason, received_at, settled_at FROM site_change;
+CREATE OR REPLACE VIEW hail_site.asked_here AS
+  SELECT id, raw, before, state, reason, received_at, settled_at
+  FROM site_change WHERE before IS NOT NULL AND received_at >= now() - interval '30 days';
 REVOKE ALL ON ALL TABLES IN SCHEMA hail_site FROM PUBLIC;
 REVOKE ALL ON ALL TABLES IN SCHEMA hail_site FROM hail_reader;
-GRANT SELECT ON hail_site.runtime_config, hail_site.site_change TO hail_publisher;
+GRANT SELECT ON hail_site.runtime_config, hail_site.site_change, hail_site.asked_here TO hail_publisher;
 
 CREATE SCHEMA IF NOT EXISTS hail_read;
 

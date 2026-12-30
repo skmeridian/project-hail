@@ -225,6 +225,11 @@ function pictureStop(checks: readonly CheckRun[], head: string, name: string): R
       message: `The check \`${name}\`, which makes what there is to look at, has not finished yet.`,
       before: { reason: "visual-check-pending", stop: "wait" },
     };
+  if (runs.some(({ otherWorkflow }) => otherWorkflow !== undefined))
+    return {
+      message: `The check \`${name}\` ran with another workflow than the target branch has, so what it made does not count.`,
+      before: { reason: "visual-check-failed", stop: "park" },
+    };
   if (runs.every(({ conclusion }) => conclusion === "success")) return null;
   const nothing = runs.every(
     ({ conclusion }) =>

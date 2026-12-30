@@ -27,6 +27,7 @@ import {
   judgeSecrets,
   judgeWorker,
   judgeWork,
+  judgeStuck,
   judgeQuickSettings,
   needsOf,
 } from "../../src/cli/doctor.js";
@@ -62,6 +63,7 @@ function ports(over: Partial<DoctorPorts> = {}): DoctorPorts {
     disk: ready({ state: "above" }),
     memory: ready({ state: "above" }),
     work: ready({ due: 0, busyHeartbeat: false, lastActivityAt: new Date(), now: new Date() }),
+    stuck: ready(judgeStuck([], DAY, new Date(0))),
     quickSettings: ready({ pausedRoles: [], killSwitch: false }),
     forges: ready([{ kind: "none" }]),
     agents: ready([{ kind: "none" }]),
@@ -76,6 +78,69 @@ function ports(over: Partial<DoctorPorts> = {}): DoctorPorts {
 }
 
 describe("doctor judgements", () => {
+  it("alerts only for live, unfinished work with nobody acting and no future look", () => {
+    const now = new Date("2026-12-30T12:00:00Z");
+    const entry = (
+      name: string,
+      changes: Partial<Parameters<typeof judgeStuck>[0][number]> = {},
+    ) => ({
+      name,
+      live: true,
+      stuck: false,
+      who: "nobody",
+      since: new Date(now.getTime() - DAY - 1),
+      over: false,
+      notNow: false,
+      nextLookAt: null,
+      ...changes,
+    });
+    assert.equal(judgeStuck([entry("old")], DAY, now)?.level, "problem");
+    const lost = entry("lost", { stuck: true, who: "operator" });
+    assert.equal(judgeStuck([lost], DAY, now)?.level, "problem");
+    assert.equal(
+      judgeStuck([entry("edge", { since: new Date(now.getTime() - DAY) })], DAY, now)?.level,
+      "ok",
+    );
+    assert.equal(
+      judgeStuck(
+        [
+          entry("person", { who: "maintainer" }),
+          entry("not-now", { notNow: true }),
+          entry("future", { nextLookAt: new Date(now.getTime() + 1) }),
+          entry("unknown-age", { since: null }),
+          entry("closed", { over: true }),
+          entry("shadow", { live: false }),
+        ],
+        DAY,
+        now,
+      )?.level,
+      "ok",
+    );
+    assert.equal(judgeStuck([entry("old")], 0, now), null);
+  });
+
+  it("lists every stuck thread up to five, oldest first, and names more in about", () => {
+    const now = new Date("2026-12-30T12:00:00Z");
+    const entries = Array.from({ length: 6 }, (_, index) => ({
+      name: `octo-org/widgets#${index + 1}`,
+      live: true,
+      stuck: false,
+      who: "nobody",
+      since: new Date(now.getTime() - (index + 2) * DAY),
+      over: false,
+      notNow: false,
+      nextLookAt: null,
+    }));
+    const check = judgeStuck(entries, DAY, now);
+    assert.equal(check?.level, "problem");
+    assert.match(check?.detail ?? "", /^6 pull request\(s\)/u);
+    assert.match(check?.detail ?? "", /#6/u);
+    assert.doesNotMatch(check?.detail ?? "", /#1 \(/u);
+    assert.equal(check?.about.length, 6);
+    assert.equal(check?.about[0]?.value, "octo-org/widgets#6");
+    assert.equal(judgeStuck(entries.slice(0, 5), DAY, now)?.about.length, 5);
+  });
+
   it("says when the changes made on the website are not used", () => {
     const about = (website: "refused" | "unread") =>
       judgeConfig({ state: "loaded", warnings: 0, stopsWorker: false, website });
@@ -433,6 +498,7 @@ describe("doctor judgements", () => {
     );
     const full = await gatherDoctor(ports({ backup: ready({ state: "unset" }) }), { quick: false });
     assert.equal(full.find((check) => check.id === "backup")?.level, "warning");
+    assert.equal(full.find((check) => check.id === "stuck")?.level, "ok");
   });
 
   it("parses backup age from the custom dump filename", () => {
@@ -498,12 +564,12 @@ describe("doctor judgements", () => {
     const recent = new Date(1000);
     assert.equal(
       newestWorkerStoppedCleanly([
-        { startedAt: old, endedAt: old },
-        { startedAt: recent, endedAt: null },
+        { lastSeenAt: old, endedAt: old },
+        { lastSeenAt: recent, endedAt: null },
       ]),
       false,
     );
-    assert.equal(newestWorkerStoppedCleanly([{ startedAt: recent, endedAt: recent }]), true);
+    assert.equal(newestWorkerStoppedCleanly([{ lastSeenAt: recent, endedAt: recent }]), true);
     assert.deepEqual(janitorFromHostSigns([], recent, 100), { state: "never" });
     assert.deepEqual(
       janitorFromHostSigns([{ lastSeenAt: old }, { lastSeenAt: recent }], recent, 100),

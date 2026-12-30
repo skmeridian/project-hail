@@ -1,0 +1,1 @@
+Added: `hail doctor`, also with `--quick`, names pull requests and issues that stand still although Hail waits for no person there. How long that may take is `jobs.stuck_after` (default `1d`, `0` turns it off).

@@ -308,7 +308,8 @@ export async function exchange(
       expires_in: ACCESS_MS / 1000,
       refresh_token: sign(secret, "hail-refresh-v1", {
         ...{ ...base, until: now.getTime() + REFRESH_MS },
-        id: newId(),
+        // Asked twice because the answer was lost, it is the same token: one chain, not two.
+        id: byCode ? newId() : hash(`next:${String(grant["id"])}`),
       }),
     },
   };

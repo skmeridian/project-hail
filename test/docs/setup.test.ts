@@ -11,7 +11,7 @@ import { configFor } from "../../src/config/resolve.js";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 describe("docs/setup.md", () => {
-  it("the install configuration loads, and a worker can start", async () => {
+  it("the install configuration loads, with nothing that keeps a worker from starting", async () => {
     const page = await readFile(path.join(root, "docs", "setup.md"), "utf8");
     const blocks = [...page.matchAll(/^```yaml\n([\s\S]*?)^```$/gmu)].map((match) => match[1]);
     const text = blocks.find((block) => block?.startsWith("# Permanent install."));

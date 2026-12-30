@@ -30,6 +30,7 @@ const DUE: Readonly<Record<DueJob, string>> = {
   "run.resolve-conflict": "solving a merge conflict",
   "run.update-branch": "bringing a branch up to date",
   "run.merge": "merge",
+  "run.notice": "posting a notice",
   event: "news from the code host",
 };
 

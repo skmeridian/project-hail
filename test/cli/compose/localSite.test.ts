@@ -26,7 +26,7 @@ const config = parseConfig(
 function site(overrides: Partial<HostRuntime> = {}) {
   const events: string[] = [];
   const { runtime } = testRuntime({ env: ENV, fetch: githubFetch(1001), ...overrides });
-  return { events, handle: composeLocalSite(config, runtime, (event) => events.push(event)) };
+  return { events, handle: composeLocalSite(config, {}, runtime, (event) => events.push(event)) };
 }
 
 describe("the status site on this computer", () => {
@@ -40,6 +40,28 @@ describe("the status site on this computer", () => {
       constructor: ComposeError,
       message: "HAIL_WEBSITE_SESSION_SECRET needs at least 32 characters",
     });
+  });
+
+  it("needs the key only while changes are switched on", () => {
+    const changesConfig = parseConfig(
+      minimal({
+        website: {
+          local: {
+            origin: "http://localhost:8081",
+            readers: [{ accounts: ["1001"], repos: "all" }],
+          },
+          changes: { enabled: true, accounts: ["1001"], public_keys: [] },
+        },
+      }),
+    );
+    const { runtime } = testRuntime({ env: { ...ENV, HAIL_WEBSITE_CHANGES: "on" } });
+    assert.throws(() => composeLocalSite(changesConfig, {}, runtime, () => undefined), {
+      constructor: ComposeError,
+      message:
+        "HAIL_WEBSITE_CHANGE_KEY has to be the private line of the key while HAIL_WEBSITE_CHANGES is on",
+    });
+    const { runtime: switchedOff } = testRuntime({ env: ENV });
+    assert.doesNotThrow(() => composeLocalSite(changesConfig, {}, switchedOff, () => undefined));
   });
 
   it("asks the database only for somebody who is signed in", async () => {
@@ -76,7 +98,7 @@ describe("what the site keeps in memory", () => {
     let time = 0;
     let reads = 0;
     let broken = false;
-    const read = sharedRead(
+    const { read, forget } = sharedRead(
       () => {
         reads += 1;
         return broken ? Promise.reject(new Error("down")) : Promise.resolve(reads);
@@ -93,6 +115,8 @@ describe("what the site keeps in memory", () => {
     await assert.rejects(read());
     broken = false;
     assert.equal(await read(), 4);
+    forget();
+    assert.equal(await read(), 5);
   });
 
   it("forgets a sign-in when it is over, and refuses more than it can remember", async () => {

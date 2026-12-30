@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { html } from "../util/html.js";
 import type { Markup } from "../util/html.js";
 import { siteSetting } from "../util/siteSettingList.js";
-import type { UseOnce } from "./appSignin.js";
 import { messageOf, readDraft, writeDraft } from "./changeDraft.js";
 import type { Draft } from "./changeDraft.js";
 import { isMessageText, signMessage } from "./changeMessage.js";
@@ -63,7 +62,6 @@ export interface SettingPorts {
   readonly secret: string;
   /** Signs what is sent, so that Hail can tell that it came from here. */
   readonly key: string;
-  readonly useOnce: UseOnce;
   readonly keep: (change: KeptChange) => Promise<KeepResult>;
   readonly history: (now: Date) => Promise<readonly KeptRow[]>;
   readonly log: (event: string, fields?: Readonly<Record<string, string | number>>) => void;
@@ -227,17 +225,15 @@ export async function settingRoute(ports: SettingPorts, call: SettingCall): Prom
   const read = readDraft(secret, cookie, fields.get("draft") ?? "", now);
   if (read === null)
     return message(400, "This page was open for more than ten minutes. Open the setting again.");
-  const { draft, until } = read;
+  const { draft } = read;
   const isSetting = "set" in draft.ask;
   const asked = "set" in draft.ask ? draft.ask.set : draft.ask.order;
   if (!asked.every(({ repo }) => isTheirs(repo))) return missing;
   if (isSetting && !isOn) return notFollowed;
-  // Pressed twice: the first one was sent.
-  if (!(await ports.useOnce(`change:${draft.nonce}`, until)).first)
-    return { status: 303, location: "/settings?sent=1" };
   if (isSetting && draft.revision !== facts.revision)
     return message(409, "The settings changed in the meantime. Look at them again first.");
-  const id = randomUUID();
+  // Pressed twice, or again after a crash: it has the same id, so it is kept once.
+  const id = draft.nonce;
   const raw = messageOf(draft, { site: origin, account, id, at: now });
   const signature = signMessage(key, raw);
   const before = JSON.stringify(draft.before);
