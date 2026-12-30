@@ -10,6 +10,23 @@ A dated working log for maintainers and AI coding agents. Agents start each sess
 - Decisions with lasting effect belong in an ADR under [`../decisions/`](../decisions/README.md); link to it from here.
 - This file is public. No names, addresses, tokens or internal identifiers.
 
+## 2026-12-29: Killed on the way from an issue to a merge
+
+- `test/e2e/issueKilled.dbtest.ts` kills a real worker after each of the nine writes and while each of the four agents runs. Every time the next worker goes on: no write is made twice, no finished agent run is paid again, the orphaned agent is ended by `hail gc`, and nothing stays on the disk.
+- Not tried: a kill in the middle of a split, and against the real code host.
+
+## 2026-12-29: The builder is switched on
+
+State:
+
+- Issues are taken in from webhooks and by polling. `build.enabled` of a repository is the only switch, and it is off by default. Where it is off, the job of an issue ends without asking the code host.
+- The whole path exists: look, plan, split, build, open, follow. A build that is not proven waits for a person, and its cost counts in the budget of its pull request. [building.md](../building.md) says how to use it.
+- Everything was tested with an invented code host and invented agents. Nothing of it ran on the real GitHub.
+
+Next: a test that goes from a labelled issue to a merged pull request with a real database, with the worker killed at each step.
+
+---
+
 ## 2026-12-28: The agents under a user of their own
 
 ### Current state

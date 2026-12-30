@@ -7,17 +7,14 @@ import type { NormalisedEvent, RepoRef } from "./types.js";
  * One look at one issue. The same event from a webhook and from polling,
  * with one dedupe key, so the two paths cannot queue two jobs.
  *
- * Intake stays off until the configured gate is enabled. The handler exists,
- * but a `run.*` job must never be enqueued while intake is off.
+ * It is queued whatever the repository builds. The handler reads the
+ * configuration first and asks the code host nothing where building is off.
  *
  * GitHub numbers issues and pull requests in one sequence, so `slug#n` is
  * one object. A host that numbers them apart must not reuse a pull request's
  * key for an issue.
  */
 export const BUILD_LOOK_KIND = "run.build-look" as const satisfies JobKind;
-
-/** Typed boolean, not a literal, so the off gate is not a dead branch. */
-export const BUILD_LOOK_INTAKE: boolean = false;
 
 export class MissingIssueRepositoryId extends Error {
   constructor() {
@@ -27,8 +24,6 @@ export class MissingIssueRepositoryId extends Error {
 }
 
 export interface IssueLookInput {
-  /** When false, the event is dropped and nothing is enqueued. */
-  readonly intake: boolean;
   readonly deliveryId: string;
   readonly event: string;
   readonly action: string;
@@ -39,9 +34,8 @@ export interface IssueLookInput {
   readonly label?: string;
 }
 
-/** The job an issue wake-up becomes, or null while intake is off. */
-export function issueLookEvent(input: IssueLookInput): NormalisedEvent | null {
-  if (!input.intake) return null;
+/** The job an issue wake-up becomes. */
+export function issueLookEvent(input: IssueLookInput): NormalisedEvent {
   // The row must follow the repository through a rename. A slug cannot stand
   // in for a missing immutable id, so an unidentifiable issue is unreadable.
   if (input.repo.id === undefined || input.repo.id === "") throw new MissingIssueRepositoryId();

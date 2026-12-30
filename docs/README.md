@@ -25,6 +25,7 @@ These pages describe behaviour as designed. Each says which parts are on `main` 
 - [ask-hail.md](ask-hail.md): `hail status`, the account that can only read, and the skill for your own AI assistant.
 - [deployment.md](deployment.md): topologies (a VM, containers, serverless ingest with container workers), the container image and the example manifests under [`../deploy/`](../deploy/README.md).
 - [configuration.md](configuration.md): the configuration file, key by key.
+- [building.md](building.md): from an issue to a pull request: how to start one, answer a question, and stop it.
 - [stages.md](stages.md): which stages a repository runs (internal review, external review, fixer, merge), and every combination of them.
 - [coexistence.md](coexistence.md): sharing a forge with another bot, the ownership lease that keeps two Hail instances off one repository, and shadow mode for migration.
 - [consent.md](consent.md): the consent policy and its modes (label, reviewer, command, branch).

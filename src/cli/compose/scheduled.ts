@@ -25,7 +25,6 @@ import {
   issuePollRows,
 } from "../../pipeline/poll/index.js";
 import { createPgBuildItemStore } from "../../core/buildItemsPg.js";
-import { BUILD_LOOK_INTAKE } from "../../forge/issueLook.js";
 import {
   CLEAR_LOOK_EVERY_MS,
   clearToMerge,
@@ -175,13 +174,8 @@ export function clearLookTasksOf(config: HailConfig, { forges, db }: TaskBase): 
   ];
 }
 
-/** Reads the lists of labelled issues, one task per code host, while the intake is on. */
-export function issuePollTasksOf(
-  config: HailConfig,
-  { forges, db }: TaskBase,
-  intake: boolean = BUILD_LOOK_INTAKE,
-): ScheduledTask[] {
-  if (!intake) return [];
+/** Reads the lists of labelled issues, one task per code host. */
+export function issuePollTasksOf(config: HailConfig, { forges, db }: TaskBase): ScheduledTask[] {
   const byForge = new Map<string, { ref: RepoRef; label: string }[]>();
   for (const ref of servedRefs(config)) {
     const build = config.repos[ref.slug]?.build;

@@ -6,7 +6,7 @@ import type { NormalisedEvent, NormalisedPayload, RepoRef } from "../types.js";
 import { canonicalLogin } from "./types.js";
 import type { GitHubEventPayload } from "./types.js";
 import { at, optBool, optInt, optString, reqInt, reqSha, reqString } from "./json.js";
-import { BUILD_LOOK_INTAKE, issueLookEvent } from "../issueLook.js";
+import { issueLookEvent } from "../issueLook.js";
 import { ownValue } from "../../util/ownValue.js";
 
 /**
@@ -40,11 +40,6 @@ export interface GitHubEventInput {
    * event whatever the login says, so a renamed bot account is still itself.
    */
   readonly selfAccountIds?: ReadonlySet<string>;
-  /**
-   * When true, plain issue events become `run.build-look`. Production leaves
-   * this off: no handler exists, and a `run.*` placeholder fails the job.
-   */
-  readonly buildLook?: boolean;
 }
 
 const WHAT = "github webhook";
@@ -183,13 +178,10 @@ function issueComment(ctx: Context): NormalisedEvent | null {
       commentId,
     );
   }
-  const intake = ctx.input.buildLook ?? BUILD_LOOK_INTAKE;
-  if (!intake) return null;
   const senderId = optInt(body, "sender.id", WHAT);
   if (senderId !== undefined && ctx.input.selfAccountIds?.has(String(senderId)) === true)
     return null;
   return issueLookEvent({
-    intake,
     deliveryId: ctx.input.deliveryId,
     event: ctx.input.event,
     action: ctx.action,
@@ -222,7 +214,6 @@ function issues(ctx: Context): NormalisedEvent | null {
       ? optString(body, "label.name", WHAT)
       : undefined;
   return issueLookEvent({
-    intake: ctx.input.buildLook ?? BUILD_LOOK_INTAKE,
     deliveryId: ctx.input.deliveryId,
     event: ctx.input.event,
     action: ctx.action,

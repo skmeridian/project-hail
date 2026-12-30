@@ -2,7 +2,7 @@
 
 Project Hail (HAIL: Human AI Loop) can review a pull request, ask an outside reviewer, fix what they find, and merge. Each repository chooses which of these run. Any mix is possible.
 
-**Hail is pre-alpha.** The settings on this page load and are checked today. `hail worker` runs them; [status.md](status.md) says what works. Hail acts only on pull requests that already exist.
+**Hail is pre-alpha.** The settings on this page load and are checked today. `hail worker` runs them; [status.md](status.md) says what works. They are about pull requests, whoever opened them. Building one from an issue is a switch of its own: see [From an issue to a pull request](building.md).
 
 ## The four switches
 

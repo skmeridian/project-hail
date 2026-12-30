@@ -858,7 +858,8 @@ async function rule(
   const next = another(look, question);
   if (!(await move(look, row, state, patch, next))) return movedOn(look);
   if (isEnd(state)) await tell(look, code);
-  return done(ctx, code, sentence, state === "split" ? lookAt(scope, scope.key.issue) : null);
+  const goesOn = state === "split" || state === "ready";
+  return done(ctx, code, sentence, goesOn ? lookAt(scope, scope.key.issue) : null);
 }
 
 /** The concerns a stored plan had when its question was asked. */
