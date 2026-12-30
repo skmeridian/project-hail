@@ -61,7 +61,7 @@ export interface SnapshotEntry {
   readonly usage: {
     readonly runs: number;
     readonly tokens: number;
-    /** Of the runs whose cost is known; `unpriced` ended runs have none. */
+    /** Of the runs whose cost is known; `unpriced` runs have none yet, or never. */
     readonly costUsd: number | null;
     readonly unpriced: number;
   };

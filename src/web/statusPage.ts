@@ -89,7 +89,7 @@ function body(
   const more =
     missing > 0 ? html`<p class="note">${missing} more are not shown on this page.</p>` : null;
   const none = html`<p>
-    ${chosen === null ? "Hail works on nothing now." : missing > 0 ? "Nothing of this repository is among what this page shows. There is more that it does not show." : "Nothing of this repository is on this page."}
+    ${chosen === null ? (missing > 0 ? "Hail works on something, but nothing of it is shown on this page." : "Hail works on nothing now.") : missing > 0 ? "Nothing of this repository is among what this page shows. There is more that it does not show." : "Nothing of this repository is on this page."}
   </p>`;
   return html`${filter(repositories, chosen)}
     <main>

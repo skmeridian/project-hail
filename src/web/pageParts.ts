@@ -69,6 +69,10 @@ const AHEAD_MS = 5 * MINUTE;
 export const oldAfter = ({ everySeconds }: StatusSnapshot): number =>
   Math.max(OLD_MS, 2.5 * everySeconds * 1000);
 
+/** Whether a report is overdue, so that it may be out of date. */
+export const isLate = (snapshot: StatusSnapshot, now: Date, arrivedAt = snapshot.readAt): boolean =>
+  now.getTime() - arrivedAt.getTime() > oldAfter(snapshot);
+
 /** Whether a snapshot says nothing about how things stand now. Its entries are not shown then. */
 export function tooOld(snapshot: StatusSnapshot, now: Date, arrivedAt = snapshot.readAt): boolean {
   const age = now.getTime() - arrivedAt.getTime();
@@ -162,7 +166,7 @@ export function header(snapshot: StatusSnapshot, now: Date, arrivedAt?: Date): M
       <strong>How things stand now is not known.</strong>
       ${age < 0 ? "The time of the last report is ahead of the clock." : html`Hail last reported ${read}.`}
     </p>`;
-  if (age > oldAfter(snapshot))
+  if (isLate(snapshot, now, arrivedAt))
     return html`<p class="warning">
       <strong>This may be out of date.</strong> Hail last reported ${read}.
     </p>`;

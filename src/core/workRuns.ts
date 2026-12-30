@@ -19,7 +19,7 @@ export interface WorkUsage {
   readonly tokens: number;
   /** Of the runs whose cost is known. Null: of none. */
   readonly costUsd: number | null;
-  /** How many ended runs have no known cost, so that nobody takes `costUsd` for all of it. */
+  /** How many runs have no known cost, also those still at work, so that nobody takes `costUsd` for all of it. */
   readonly unpriced: number;
 }
 export const MOST_RUNS = 10;
@@ -68,7 +68,7 @@ SELECT * FROM (
          count(*) OVER whole AS all_runs,
          sum(u.input_tokens + u.output_tokens) FILTER (WHERE u.state = 'settled') OVER whole AS all_tokens,
          sum(u.cost_usd) FILTER (WHERE u.state = 'settled' AND NOT u.estimated) OVER whole AS all_cost_usd,
-         count(*) FILTER (WHERE u.state <> 'reserved' AND (u.state <> 'settled' OR u.estimated OR u.cost_usd IS NULL))
+         count(*) FILTER (WHERE u.state <> 'settled' OR u.estimated OR u.cost_usd IS NULL)
            OVER whole AS all_unpriced
     FROM usage_ledger u LEFT JOIN agent_run a ON a.id = u.run_id
    WHERE u.thread_key = ANY ($1::text[])

@@ -168,6 +168,9 @@ describe("status page", () => {
     assert.match(words(statusPage(snapshot([ENTRY], 40), { now: AT })), /40 more are not shown/u);
     assert.doesNotMatch(words(page([ENTRY])), /more are not shown/u);
     assert.match(words(page([])), /Hail works on nothing now\./u);
+    const hidden = words(statusPage(snapshot([], 40), { now: AT }));
+    assert.match(hidden, /nothing of it is shown on this page\. 40 more are not shown/u);
+    assert.doesNotMatch(hidden, /works on nothing/u);
   });
 
   it("says that nothing waits for a person only when it shows everything", () => {

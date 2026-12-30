@@ -81,7 +81,10 @@ describe("health page", () => {
     ];
     for (const [snapshot, now, sentence] of checks) {
       const text = words(healthPage(snapshot, { now }));
-      assert.ok(text.indexOf(sentence) < text.indexOf("Worker "), sentence);
+      assert.ok(
+        text.includes(sentence) && text.indexOf(sentence) < text.indexOf(" Reported "),
+        sentence,
+      );
     }
     const both = {
       ...base,
@@ -92,6 +95,24 @@ describe("health page", () => {
       },
     };
     assert.match(words(healthPage(both, { now: NOW })), /Merging is stopped by a person\./u);
+  });
+
+  it("never says that all is well when the report is late, and shows nothing of one that is too old", () => {
+    const at = (minutes: number, snapshot = base): string =>
+      words(healthPage(snapshot, { now: new Date(NOW.getTime() + minutes * 60_000) }));
+    assert.match(at(10), /All is well\./u);
+    assert.match(at(11), /The report is overdue\. Nothing was wrong in the last one\./u);
+    assert.doesNotMatch(at(11), /All is well/u);
+    const stopped = { ...base, worker: { state: "stopped", lastSign: null } } as const;
+    assert.match(
+      at(11, stopped),
+      /The report is overdue\. The last one said: Hail is not running\./u,
+    );
+    const oldestDue = { job: "event", since: new Date(NOW.getTime() - 25 * 60_000) } as const;
+    const waiting = { ...base, health: { pauses: [], mergingStopped: false, oldestDue } };
+    assert.match(at(11, waiting), /Nothing was wrong in the last one/u);
+    assert.match(at(61), /How things stand now is not known\. Reported 1 h 1 min ago/u);
+    assert.doesNotMatch(at(61), /Hail is running|Merging|Pauses|Waiting longest/u);
   });
 
   it("says explicitly when health was not reported", () => {
