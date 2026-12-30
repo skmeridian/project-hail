@@ -23,7 +23,7 @@ const LOST_ANSWER_MS = 10 * MINUTE;
 
 type Purpose =
   "hail-app-v1" | "hail-consent-v1" | "hail-code-v1" | "hail-access-v1" | "hail-refresh-v1";
-const SECRET_PURPOSE = "hail-app-secret-v1";
+const CLIENT_PURPOSE = "hail-app-client-v1";
 const METHODS = ["none", "client_secret_post", "client_secret_basic"];
 
 const isText = (value: unknown): value is string => typeof value === "string";
@@ -134,7 +134,7 @@ export function registerApp(secret: string, body: unknown, now: Date): OAuthRepl
       client_id_issued_at: Math.floor(now.getTime() / 1000),
       ...(method === "none"
         ? {}
-        : { client_secret: mac(secret, SECRET_PURPOSE, clientId), client_secret_expires_at: 0 }),
+        : { client_secret: mac(secret, CLIENT_PURPOSE, clientId), client_secret_expires_at: 0 }),
       redirect_uris: returns,
       token_endpoint_auth_method: method,
       grant_types: ["authorization_code", "refresh_token"],
@@ -278,7 +278,7 @@ export async function exchange(
   const app = appOf(secret, given?.id ?? null);
   if (given === null || app === null) return fail("invalid_client", 401);
   if (app.method !== "none") {
-    const own = mac(secret, SECRET_PURPOSE, app.clientId);
+    const own = mac(secret, CLIENT_PURPOSE, app.clientId);
     if (!same(given.secret ?? "", own)) return fail("invalid_client", 401);
   }
   const type = form.get("grant_type");
