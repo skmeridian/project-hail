@@ -305,6 +305,31 @@ describe("hail status against Postgres", () => {
     assert.ok(!(await hail()).text.includes(FORBIDDEN.host));
   });
 
+  it("reads what happened and when, the newest twenty, and nothing of shadow mode", async () => {
+    const key = await thread(7);
+    await sql("UPDATE opt_in SET opted_in_at = now() - interval '9 days'");
+    const verdicts = (verdict: string, shadow: boolean, from: number, to: number) =>
+      sql(
+        `INSERT INTO verdict (id, thread_key, shadow, seq, head_sha, source, verdict, cycle, detail, recorded_at)
+         SELECT gen_random_uuid(), $1, $3, n, $4, 'internal', $2, 1, '{}', now() - n * interval '1 hour'
+           FROM generate_series($5::int, $6::int) n`,
+        ...[key, verdict, shadow, HEAD, from, to],
+      );
+    await verdicts("pass", false, 1, 1);
+    await verdicts("changes", false, 2, 3);
+    await verdicts("pass", true, 4, 4);
+    await effect(key, "merge", HEAD, { state: "merged" });
+    const read = async () => {
+      const { entries } = await readStatus(scratch.db, { repos: null }, EFFECTS);
+      return entries[0]?.facts.path?.map(({ step }) => step);
+    };
+    const asked = "changes-requested";
+    assert.deepEqual(await read(), ["merged", "review-passed", asked, asked, "opted-in"]);
+    await verdicts("changes", false, 5, 40);
+    assert.equal((await read())?.length, 20);
+    assert.equal((await read())?.includes("opted-in"), false);
+  });
+
   it("says what the agent does now", async () => {
     const key = await thread(12);
     await sql(

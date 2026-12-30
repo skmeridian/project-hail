@@ -111,7 +111,7 @@ export function itemLink(
   kind: SnapshotEntry["kind"],
   number: number,
   words: string,
-  page: "/item" | "/copy" = "/item",
+  page: "/item" | "/copy" | "/settings/place" = "/item",
 ): Markup {
   const query = new URLSearchParams({ repo: repository, kind, number: String(number) });
   return html`<a href="${`${page}?${query.toString()}`}">${words}</a>`;

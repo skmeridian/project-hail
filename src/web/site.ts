@@ -15,6 +15,10 @@ import type { Envelope, SiteFacts } from "./wire.js";
 import type { SnapshotEntry, StatusSnapshot } from "../core/statusSnapshot.js";
 import type { WaitingChange } from "./changeAnswer.js";
 import { encodeAnswer } from "./changeAnswer.js";
+import { SETTING_ROUTES, mayChange, settingRoute } from "./settingRoutes.js";
+import type { KeepResult, KeptChange } from "./settingRoutes.js";
+import type { KeptRow } from "./changeHistory.js";
+import { tooOld } from "./pageParts.js";
 
 const SIGNIN_COOKIE = "__Host-hail-signin";
 const SESSION_COOKIE = "__Host-hail";
@@ -70,6 +74,10 @@ export interface SitePorts {
   /** The status as it is now, for a site next to the database. */
   readonly read?: () => Promise<Envelope>;
   readonly changes?: {
+    /** The private key that signs what people ask for. */
+    readonly key: string;
+    readonly keep: (change: KeptChange) => Promise<KeepResult>;
+    readonly history: (now: Date) => Promise<readonly KeptRow[]>;
     readonly waiting: (now: Date) => Promise<readonly WaitingChange[]>;
     /** What Hail says became of them. One it has received is not handed out again. */
     readonly heard: (results: SiteFacts["results"]) => Promise<void>;
@@ -297,6 +305,8 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
   return async (request) => {
     const { method, path } = request;
     if (path === "/snapshot" && transact === undefined) return response(404);
+    const { changes } = ports;
+    const settingMethods = changes === undefined ? undefined : SETTING_ROUTES.get(path);
     const appMethods = ports.settings.apps === true ? APP_ROUTES.get(path) : undefined;
     if (appMethods !== undefined) {
       if (!appMethods.includes(method)) return response(405, "", { allow: appMethods.join(", ") });
@@ -319,10 +329,12 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
         "/sign-in",
         "/callback",
         "/sign-out",
-      ].includes(path)
+      ].includes(path) &&
+      settingMethods === undefined
     )
       return response(404);
-    const expected = path === "/snapshot" ? "PUT" : path === "/sign-out" ? "POST" : "GET";
+    const isPost = path === "/sign-out" || settingMethods?.includes("POST") === true;
+    const expected = path === "/snapshot" ? "PUT" : isPost ? "POST" : "GET";
     if (method !== expected && !(method === "HEAD" && expected === "GET"))
       return response(405, "", { allow: expected === "GET" ? "GET, HEAD" : expected });
     const absent = missing(ports.settings, path);
@@ -498,6 +510,35 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
     </form>`;
     const options = { now, footer, ...(arrivedAt === undefined ? {} : { arrivedAt }) };
     const query = new URLSearchParams(request.headers["query"] ?? "");
+    if (changes !== undefined && settingMethods !== undefined) {
+      const facts = envelope.changes ?? null;
+      if (facts === null) return response(404, page("<p>Not found.</p>"), HTML);
+      const { origin = "" } = ports.settings;
+      const useOnce = (id: string, until: number) => ports.useOnce(id, until);
+      const { key, keep, history } = changes;
+      const token = cookieValue(request.headers, SESSION_COOKIE) ?? "";
+      let reply;
+      try {
+        reply = await settingRoute(
+          { origin, secret, key, keep, history, useOnce, log: ports.log },
+          {
+            ...{ path, query, headers: request.headers, body: request.body, now, facts, footer },
+            snapshot,
+            session: { account, cookie: token },
+            stale: tooOld(snapshot, now, arrivedAt),
+          },
+        );
+      } catch {
+        ports.log("site.change.failed");
+        return response(503, page("<p>This did not work. Try again.</p>"), HTML);
+      }
+      return reply.location === undefined
+        ? response(reply.status, reply.body, {
+            ...HTML,
+            "content-security-policy": formPolicy("'self'"),
+          })
+        : response(reply.status, "", { location: reply.location });
+    }
     let body: string;
     if (path === "/copy") {
       const about = [...query.keys()].length === 0 ? undefined : entryOf(snapshot, query);
@@ -512,13 +553,17 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
       const entry = entryOf(snapshot, query);
       // The same answer for what is not there and for what this account may not see.
       if (entry === undefined) return response(404, page("<p>Not found.</p>"), HTML);
-      body = itemPage(snapshot, entry, options);
+      body = itemPage(snapshot, entry, {
+        ...options,
+        mayChange: mayChange(envelope.changes, account)?.includes(entry.repository) === true,
+      });
     } else if (path === "/health") {
       body = healthPage(snapshot, options);
     } else {
       // It only narrows the view that was chosen for the account.
       const repo = query.get("repo");
-      body = statusPage(snapshot, { ...options, ...(repo === null ? {} : { repo }) });
+      const settings = ports.changes !== undefined && mayChange(envelope.changes, account) !== null;
+      body = statusPage(snapshot, { ...options, settings, ...(repo === null ? {} : { repo }) });
     }
     return response(200, body, {
       "content-type": "text/html; charset=utf-8",

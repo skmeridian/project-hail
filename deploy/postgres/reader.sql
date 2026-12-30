@@ -981,7 +981,8 @@ CREATE OR REPLACE VIEW hail_read.build_item AS
               'done', p->'done' = 'true')), '[]') FROM jsonb_array_elements(parts) p) AS parts,
          CASE WHEN result IS NOT NULL THEN 'true'::jsonb END AS result,
          place, order_kind, order_position,
-         CASE WHEN accepted_comment_id IS NOT NULL THEN 'known' END AS accepted_comment_id
+         CASE WHEN accepted_comment_id IS NOT NULL THEN 'known' END AS accepted_comment_id,
+         result_at
     FROM build_item;
 
 -- The worker processes, without the names of their machines and their ids.
@@ -1044,6 +1045,10 @@ CREATE OR REPLACE VIEW hail_read.breaker AS
 -- One key only: whether merging is stopped.
 CREATE OR REPLACE VIEW hail_read.runtime_config AS
   SELECT key, to_jsonb(value <> 'false'::jsonb) AS value FROM runtime_config WHERE key = 'merge.kill_switch';
+
+-- The one time of each saved planner answer. The answer itself stays hidden.
+CREATE OR REPLACE VIEW hail_read.plan_answer AS
+  SELECT forge, repo_id, issue, created_at FROM plan_answer;
 
 REVOKE ALL ON SCHEMA hail_read FROM PUBLIC;
 REVOKE ALL ON ALL TABLES IN SCHEMA hail_read FROM PUBLIC;

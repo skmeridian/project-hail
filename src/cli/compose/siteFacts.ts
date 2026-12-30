@@ -81,9 +81,9 @@ export function siteFactsOf(input: {
     ({ repo, path, source, change, covers, beaten }) => {
       const value = valueOf(repo, path);
       const told = JSON.stringify([value, source]);
-      // The one for all comes first. A repository is named only where it differs.
+      // The one for all comes first. A repository is named where it differs or was changed itself.
       if (repo === null) all.set(path, told);
-      else if (all.get(path) === told) return [];
+      else if (all.get(path) === told && change?.repo !== repo) return [];
       const { by = null, at = null, until = null } = change ?? {};
       return [{ repo, path, value, source, by, at, until, covers, beaten }];
     },

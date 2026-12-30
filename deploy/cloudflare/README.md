@@ -15,8 +15,17 @@ Set these Worker secrets or variables by name:
 | `HAIL_WEBSITE_ALERT_FROM`           | One sender address on the onboarded sending domain.                               |
 | `HAIL_WEBSITE_ALERT_TO`             | One verified receiving address.                                                   |
 | `HAIL_WEBSITE_APPS`                 | `on` lets readers connect a chat app. Anything else: no app.                      |
-| `HAIL_WEBSITE_CHANGES`              | `on` hands waiting changes to Hail with each report. Anything else: none.         |
+| `HAIL_WEBSITE_CHANGES`              | `on` lets people change settings here. Needs the key below.                       |
+| `HAIL_WEBSITE_CHANGE_KEY`           | Secret: signs each change, `ed25519-private:` and 43 characters.                  |
 | `HAIL_ALERT_MAIL`                   | Optional Cloudflare `send_email` binding for alerts.                              |
+
+For changes make one key pair. The first line of this is the secret for the Worker, the second goes into Hail's settings file under `website.changes`:
+
+```sh
+node -e 'const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519"); const text = (key, type) => key.export({ format: "der", type }).subarray(-32).toString("base64url"); console.log(`ed25519-private:${text(privateKey, "pkcs8")}\ned25519-public:${text(publicKey, "spki")}`)'
+```
+
+Without a valid key nobody sees the settings pages, and reports arrive as before. At most 50 changes wait for Hail, and one account may ask for 20 in an hour.
 
 With `HAIL_WEBSITE_APPS` set to `on`, readers can [connect Claude, Gemini or ChatGPT](../../docs/ask-hail.md). Those apps register themselves; answers go only to the return addresses of these three. The site stores nothing of them but the ids of used codes, for at most 90 days. To end all connections at once, change `HAIL_WEBSITE_SESSION_SECRET`; that signs everybody out as well.
 

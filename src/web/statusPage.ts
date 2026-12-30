@@ -75,7 +75,12 @@ function filter(repositories: readonly string[], chosen: string | null): Markup 
   </nav>`;
 }
 
-function body(snapshot: StatusSnapshot, chosen: string | null, now: Date): Markup {
+function body(
+  snapshot: StatusSnapshot,
+  chosen: string | null,
+  now: Date,
+  settings: boolean,
+): Markup {
   const { pullRequests, issues } = snapshot;
   const all = [...pullRequests.entries, ...issues.entries];
   const entries = all.filter(({ repository }) => chosen === null || repository === chosen);
@@ -88,7 +93,10 @@ function body(snapshot: StatusSnapshot, chosen: string | null, now: Date): Marku
   </p>`;
   return html`${filter(repositories, chosen)}
     <main>
-      <p><a href="/copy">Copy for my AI</a></p>
+      <p>
+        <a href="/copy">Copy for my AI</a
+        >${settings ? html` · <a href="/settings">Settings</a>` : null}
+      </p>
       ${entries.length === 0 ? none : GROUPS.map((group) => section(group, entries, now, missing === 0))}${more}
     </main>`;
 }
@@ -108,12 +116,14 @@ export function statusPage(
     /** When the snapshot came in from another machine, by the clock of this one. Its age counts from then. */
     readonly arrivedAt?: Date;
     readonly footer?: Markup;
+    /** Whether this person may change settings. */
+    readonly settings?: boolean;
   },
 ): string {
-  const { now, title = "Hail", repo, arrivedAt, footer } = options;
+  const { now, title = "Hail", repo, arrivedAt, footer, settings = false } = options;
   const content = tooOld(snapshot, now, arrivedAt)
     ? html`<main></main>`
-    : body(snapshot, repo ?? null, now);
+    : body(snapshot, repo ?? null, now, settings);
   return whole(html`<h1>${title}</h1>`, header(snapshot, now, arrivedAt), content, {
     title,
     footer,

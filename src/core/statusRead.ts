@@ -145,6 +145,16 @@ SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
     'threadKey', t.thread_key, 'repo', t.repo, 'number', t.pr, 'head', t.head_sha,
     'order', CASE WHEN t.order_kind IS NOT NULL THEN jsonb_build_object('kind', t.order_kind, 'position', t.order_position) END,
     'closedAt', t.closed_at, 'shadow', o.shadow, 'optedInAt', o.opted_in_at,
+    'path', (SELECT COALESCE(jsonb_agg(jsonb_build_object('step', p.step, 'at', p.at) ORDER BY p.at DESC), '[]')
+      FROM (SELECT * FROM (
+        SELECT 'opted-in'::text AS step, oi.opted_in_at AS at FROM opt_in oi
+          WHERE oi.thread_key = t.thread_key AND oi.shadow = o.shadow
+        UNION ALL SELECT CASE v.verdict WHEN 'pass' THEN 'review-passed' ELSE 'changes-requested' END, v.recorded_at
+          FROM verdict v WHERE v.thread_key = t.thread_key AND v.shadow = o.shadow AND v.verdict IN ('pass', 'changes')
+        UNION ALL SELECT 'merged', e.updated_at FROM effect e
+          WHERE ${MERGED} AND e.kind = $5
+        UNION ALL SELECT 'closed', t.closed_at WHERE t.closed_at IS NOT NULL
+      ) every_step ORDER BY at DESC LIMIT 20) p),
     'job', (SELECT jsonb_build_object('kind', j.kind, 'claimed', j.state = 'claimed',
         'since', CASE j.state WHEN 'claimed' THEN j.claimed_at ELSE j.created_at END,
         'dueAt', j.available_at, 'lastSign', j.heartbeat_at, 'waitReason', j.wait_reason)

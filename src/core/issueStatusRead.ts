@@ -42,6 +42,13 @@ SELECT (count(*) OVER ())::int AS total, jsonb_build_object(
         OR (b.state = 'question' AND b.accepted_comment_id IS NOT NULL)) THEN b.place END,
     'order', CASE WHEN b.order_kind IS NOT NULL THEN jsonb_build_object('kind', b.order_kind, 'position', b.order_position) END,
     'hasBuildResult', b.result IS NOT NULL,
+    'path', (SELECT COALESCE(jsonb_agg(jsonb_build_object('step', p.step, 'at', p.at) ORDER BY p.at DESC), '[]')
+      FROM (SELECT * FROM (
+        SELECT 'opted-in'::text AS step, b.opted_at AS at WHERE b.opted_at IS NOT NULL
+        UNION ALL SELECT 'planned', p.created_at FROM plan_answer p
+          WHERE p.forge = b.forge AND p.repo_id = b.repo_id AND p.issue = b.issue
+        UNION ALL SELECT 'built', b.result_at WHERE b.result_at IS NOT NULL
+      ) every_step ORDER BY at DESC LIMIT 20) p),
     'optedAt', b.opted_at, 'updatedAt', b.updated_at, 'nextTryAt', b.next_try_at,
     'questionAt', b.question_at, 'planNumber', b.plan_number, 'pullNumber', b.pull_number,
     'parentIssue', b.parent_issue, 'part', b.part, 'waitsFor', b.waits_for,
@@ -72,7 +79,7 @@ ORDER BY b.held IS NULL AND b.state NOT IN ('question', 'stopped'), b.updated_at
 LIMIT $4`;
 
 /** The keys of {@link IssueFacts} that hold a time. */
-const DATES = /^(?:\w+At|since|lastSign)$/u;
+const DATES = /^(?:\w+At|at|since|lastSign)$/u;
 const revive = (key: string, value: unknown): unknown =>
   DATES.test(key) && typeof value === "string" ? new Date(value) : value;
 

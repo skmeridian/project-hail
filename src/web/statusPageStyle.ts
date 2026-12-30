@@ -143,7 +143,51 @@ export const STATUS_PAGE_STYLE = html`<style>
     border: 1px solid var(--line);
     border-radius: 0.5rem;
     font: inherit;
-    font-size: 0.9rem;
+    font-size: 16px;
+  }
+  input,
+  select {
+    max-width: 100%;
+    min-height: 2.75rem;
+    padding: 0.5rem;
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 0.35rem;
+    font: inherit;
+    font-size: 16px;
+  }
+  input[type="radio"] {
+    width: 1.5rem;
+    min-height: 1.5rem;
+    margin: 0 0.5rem 0 0;
+  }
+  form {
+    display: grid;
+    gap: 0.75rem;
+  }
+  form label {
+    display: grid;
+    gap: 0.25rem;
+    margin: 0.4rem 0;
+  }
+  form label:has(input[type="radio"]) {
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+    margin: 0;
+  }
+  fieldset {
+    min-width: 0;
+    padding: 0.5rem;
+    border: 1px solid var(--line);
+    border-radius: 0.4rem;
+  }
+  button {
+    min-height: 2.75rem;
+    padding: 0.5rem 0.75rem;
+    font: inherit;
+    font-size: 16px;
   }
   .runs {
     width: 100%;

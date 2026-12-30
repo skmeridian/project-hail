@@ -261,6 +261,26 @@ describe("the reader account", () => {
       JSON.stringify([{ number: 1, round: 1, issue: HIDDEN, title: HIDDEN, done: false }]),
     );
     await run("UPDATE build_item SET place = 4 WHERE issue = 12");
+    const plannedAt = new Date("2026-12-28T10:00:00.000Z");
+    const builtAt = new Date("2026-12-28T11:00:00.000Z");
+    await run(
+      "UPDATE build_item SET result = '{}'::jsonb, result_at = $1 WHERE issue = 12",
+      builtAt.toISOString(),
+    );
+    await run(
+      `INSERT INTO plan_answer (run_id, nonce, raw_answer, forge, repo_id, issue, created_at)
+       VALUES ('reader-path-plan', $1, $1, 'main', '4711', 12, $2)`,
+      HIDDEN,
+      plannedAt.toISOString(),
+    );
+    assert.deepEqual(
+      (await reader.query(`SELECT result_at FROM ${views}.build_item WHERE issue = 12`)).rows,
+      [{ result_at: builtAt }],
+    );
+    assert.deepEqual(
+      (await reader.query(`SELECT created_at FROM ${views}.plan_answer WHERE issue = 12`)).rows,
+      [{ created_at: plannedAt }],
+    );
     await run(
       "UPDATE thread SET order_kind = 'position', order_position = 2, ordered_by = '17', ordered_at = now() WHERE thread_key = $1",
       KEY,

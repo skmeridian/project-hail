@@ -1,5 +1,6 @@
 import { createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
 import { isValidRepoSlug } from "../util/threadKey.js";
+import type { GivenPlace } from "../core/issueStatus.js";
 
 const PREFIX = Buffer.from("hail-site-change-v1\n", "utf8");
 const MAX_BYTES = 16 * 1024;
@@ -16,9 +17,7 @@ export interface ChangeEntry {
   readonly until: string | null;
 }
 /** Where a person put an issue or pull request in the line, or saw it. Null: nobody ordered it. */
-export type SiteOrder =
-  | { readonly kind: "next" | "not-now"; readonly position: null }
-  | { readonly kind: "position"; readonly position: number };
+export type SiteOrder = GivenPlace;
 /** One issue or pull request that a person moved. */
 export interface OrderEntry {
   readonly repo: string;
@@ -67,6 +66,9 @@ export function signMessage(privateKey: string, raw: string): string {
     keyObject(key, KEY_PREFIX, "private"),
   ).toString("base64url");
 }
+
+/** Whether something can be signed with it. */
+export const isPrivateKey = (text: string): boolean => decodeKey("private", text) !== null;
 
 export function verifyMessage(publicKey: string, raw: string, signature: string): boolean {
   const key = decodeKey("public", publicKey);
@@ -189,6 +191,9 @@ function parseShape(raw: string): ChangeMessage | null {
     return null;
   return value["order"].every(isOrderEntry) ? (value as unknown as ChangeMessage) : null;
 }
+
+/** Whether Hail can read it. Whether it follows it is decided there. */
+export const isMessageText = (raw: string): boolean => parseShape(raw) !== null;
 
 const isPositive = (value: unknown, most: number): boolean =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= most;

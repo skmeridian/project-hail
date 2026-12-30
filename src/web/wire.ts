@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { ISSUE_STATUS_STATES } from "../core/issueStatus.js";
+import { MOST_STEPS, PATH_STEPS } from "../core/statusSnapshot.js";
 import type { SnapshotEntry, StatusSnapshot } from "../core/statusSnapshot.js";
 import { STATUS_STATES } from "../core/status.js";
 import { DUE_JOBS, MOST_PAUSES, PAUSED_PROGRAMS, PAUSE_REASONS } from "../core/statusHealth.js";
@@ -83,6 +84,16 @@ const workRun = z
     costUsd: z.number().finite().min(0).max(1_000_000_000).nullable(),
   })
   .strict()
+  .readonly();
+const pathSchema = z
+  .array(
+    z
+      .object({ step: z.enum(PATH_STEPS), at: isoDate })
+      .strict()
+      .readonly(),
+  )
+  .max(MOST_STEPS)
+  .refine((steps) => steps.every(({ at }, index) => at >= (steps[index - 1]?.at ?? at)))
   .readonly();
 const healthSchema = z
   .object({
@@ -173,6 +184,8 @@ const entrySchema = z
       })
       .strict()
       .readonly(),
+    /** Missing in reports from an older Hail. */
+    path: pathSchema.optional(),
   })
   .strict()
   .readonly();

@@ -1,5 +1,5 @@
 /** The page of one issue or pull request. Pure. No script and no outside address. */
-import type { SnapshotEntry, StatusSnapshot } from "../core/statusSnapshot.js";
+import type { PathStep, SnapshotEntry, StatusSnapshot } from "../core/statusSnapshot.js";
 import { html } from "../util/html.js";
 import type { Markup } from "../util/html.js";
 import {
@@ -15,6 +15,7 @@ import {
   tooOld,
   whole,
 } from "./pageParts.js";
+import { isOver } from "./placePage.js";
 
 type Run = SnapshotEntry["runs"][number];
 export const ENDED: Readonly<Record<Run["ended"], string>> = {
@@ -46,6 +47,24 @@ function runRow(run: Run, now: Date): Markup {
 }
 
 const COLUMNS = ["Work", "Model", "Effort", "Began", "Took", "Result", "Tokens", "Cost"];
+
+const STEP_WORDS: Readonly<Record<PathStep, string>> = {
+  "opted-in": "A maintainer asked Hail for it",
+  planned: "An AI finished its look for a plan",
+  built: "The change was built",
+  "review-passed": "A review passed",
+  "changes-requested": "A review asked for changes",
+  merged: "Merged",
+  closed: "Closed",
+};
+
+function pathOf({ path = [] }: SnapshotEntry, now: Date): Markup | null {
+  if (path.length === 0) return null;
+  return html`<h2>What happened</h2>
+    <ol>
+      ${path.map(({ step, at }) => html`<li>${STEP_WORDS[step]}, ${moment(at, now)}</li>`)}
+    </ol>`;
+}
 
 export function costOf({ costUsd, unpriced }: SnapshotEntry["usage"]): string {
   if (costUsd === null) return UNKNOWN;
@@ -97,7 +116,12 @@ function builtForRow(entry: SnapshotEntry, snapshot: StatusSnapshot): Markup | n
 export function itemPage(
   snapshot: StatusSnapshot,
   entry: SnapshotEntry,
-  options: { readonly now: Date; readonly arrivedAt?: Date; readonly footer?: Markup },
+  options: {
+    readonly now: Date;
+    readonly arrivedAt?: Date;
+    readonly footer?: Markup;
+    readonly mayChange?: boolean;
+  },
 ): string {
   const { now, arrivedAt, footer } = options;
   const title = `${WHAT[entry.kind]} ${entry.repository}#${String(entry.number)}`;
@@ -107,7 +131,7 @@ export function itemPage(
           <strong>${STATES[entry.state][1]}</strong
           >${entry.shadow === true ? " · Hail only looks" : null}
         </p>
-        ${about(entry, now, builtForRow(entry, snapshot))}
+        ${about(entry, now, builtForRow(entry, snapshot))} ${pathOf(entry, now)}
         <h2>What was run</h2>
         ${work(entry, now)}`;
   return whole(
@@ -116,6 +140,13 @@ export function itemPage(
     html`<main>
       ${content}
       <p>${itemLink(entry.repository, entry.kind, entry.number, "Copy for my AI", "/copy")}</p>
+      ${
+        options.mayChange === true && !isOver(entry)
+          ? html`<p>
+              ${itemLink(entry.repository, entry.kind, entry.number, "Change its place in line", "/settings/place")}
+            </p>`
+          : null
+      }
       <p><a href="/">All issues and pull requests</a></p>
     </main>`,
     { title, footer },

@@ -25,6 +25,8 @@ export interface SiteSetting {
   /** Below `defaults` or `repos.<slug>`. */
   readonly path: string;
   readonly kind: SiteSettingKind;
+  /** All that can be chosen. Of a gate: from what lets most through to what asks a person most. */
+  readonly options?: readonly string[];
   /**
    * What keeps it harmless. `cost`: rises only to `website.changes.max`.
    * `gate`: is made looser than the file only when `website.changes.loosen`
@@ -33,10 +35,16 @@ export interface SiteSetting {
   readonly guard: "cost" | "gate" | "staff" | "none";
 }
 
+/** What an effort can be; the settings file knows the same words. */
+export const EFFORTS = ["low", "medium", "high", "max"] as const;
+
 const role = (name: string): SiteSetting[] => [
   { path: `roles.${name}.agents`, kind: "agents", guard: "staff" },
   { path: `roles.${name}.model`, kind: "model", guard: "staff" },
-  { path: `roles.${name}.effort`, kind: "effort", guard: "none" },
+  {
+    ...{ path: `roles.${name}.effort`, kind: "effort", guard: "none" },
+    options: EFFORTS,
+  },
   { path: `roles.${name}.failover`, kind: "backups", guard: "staff" },
 ];
 const cost = (path: string, kind: "count" | "duration" = "count"): SiteSetting => ({
@@ -50,8 +58,13 @@ export const SITE_SETTINGS: readonly SiteSetting[] = [
   ...role("fix"),
   ...role("resolve"),
   { path: "build.enabled", kind: "switch", guard: "gate" },
-  { path: "build.oversized", kind: "choice", guard: "gate" },
-  { path: "build.plan_approval.mode", kind: "choice", guard: "gate" },
+  { path: "build.oversized", kind: "choice", guard: "gate", options: ["split", "ask", "propose"] },
+  {
+    path: "build.plan_approval.mode",
+    kind: "choice",
+    guard: "gate",
+    options: ["never", "labels", "always"],
+  },
   { path: "build.plan_approval.labels", kind: "labels", guard: "gate" },
   { path: "build.order.top", kind: "label", guard: "none" },
   { path: "build.order.priorities", kind: "labels", guard: "none" },

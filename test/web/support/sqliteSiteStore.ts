@@ -26,6 +26,7 @@ export function storeWith(env: Partial<CloudflareEnv> = {}): HailSiteStore {
   const store = new HailSiteStore({ storage }, {
     ...{ HAIL_WEBSITE_ORIGIN: ORIGIN, HAIL_WEBSITE_GITHUB_CLIENT_ID: "invented-client" },
     HAIL_WEBSITE_PUSH_SECRET: "an invented push secret for local tests only",
+    HAIL_WEBSITE_CHANGE_KEY: `ed25519-private:${Buffer.alloc(32, 1).toString("base64url")}`,
     ...{ HAIL_WEBSITE_GITHUB_CLIENT_SECRET: "invented-value" },
     HAIL_WEBSITE_SESSION_SECRET: "an invented session secret for local tests only",
     ...env,
@@ -69,4 +70,24 @@ export function storedChangeState(store: HailSiteStore, id: string): string | nu
   if (db === undefined) throw new TypeError("Unknown test site store");
   const row = db.prepare("SELECT state FROM change WHERE id = ?").get(id);
   return typeof row?.["state"] === "string" ? row["state"] : null;
+}
+
+export function storedChange(store: HailSiteStore): {
+  readonly id: string;
+  readonly account: string;
+  readonly raw: string;
+  readonly signature: string;
+  readonly before: string;
+} | null {
+  const db = databases.get(store);
+  if (db === undefined) throw new TypeError("Unknown test site store");
+  const row = db.prepare("SELECT id, account, raw, signature, before FROM change LIMIT 1").get();
+  if (row === undefined) return null;
+  return {
+    id: String(row["id"]),
+    account: String(row["account"]),
+    raw: String(row["raw"]),
+    signature: String(row["signature"]),
+    before: String(row["before"]),
+  };
 }

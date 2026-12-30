@@ -65,7 +65,23 @@ export interface SnapshotEntry {
     readonly costUsd: number | null;
     readonly unpriced: number;
   };
+  /** What happened, oldest first. Missing: not reported, because of an older Hail or for want of room. */
+  readonly path?: readonly { readonly step: PathStep; readonly at: Date }[] | undefined;
 }
+
+/** What can stand in the path of an issue or pull request. Only what has a time of its own on record. */
+export const PATH_STEPS = [
+  "opted-in",
+  "planned",
+  "built",
+  "review-passed",
+  "changes-requested",
+  "merged",
+  "closed",
+] as const;
+/** The newest ones count. */
+export const MOST_STEPS = 20;
+export type PathStep = (typeof PATH_STEPS)[number];
 
 export interface StatusSnapshot {
   readonly schema: 1;
@@ -108,6 +124,15 @@ function reviewSource(source: string): SnapshotEntry["reviews"][number]["source"
 }
 const reviewVerdict = (verdict: string): SnapshotEntry["reviews"][number]["verdict"] =>
   verdict === "pass" || verdict === "changes" ? verdict : "other";
+/** Oldest first. A merge says that it was closed as well. */
+function pathOf(steps: SnapshotEntry["path"] = []): NonNullable<SnapshotEntry["path"]> {
+  const merged = steps.some(({ step }) => step === "merged");
+  return steps
+    .filter(({ step }) => !(merged && step === "closed"))
+    .sort((a, b) => a.at.getTime() - b.at.getTime())
+    .slice(-MOST_STEPS)
+    .map(({ step, at }) => ({ step, at }));
+}
 
 /** A word of a fixed sentence, or a command word that looks like one. */
 const PLAIN_WORD = /^[(<]?[a-z0-9/][a-z0-9:._/'-]{0,63}[)>,:]?$/iu;
@@ -202,6 +227,7 @@ export function snapshotOf(list: StatusList, options: SnapshotOptions): StatusSn
     part: null,
     parts: [],
     ...workOf(list.work.get(facts.threadKey), runMost),
+    ...(runMost === 0 ? {} : { path: pathOf(facts.path) }),
   }));
   const issueEntries = list.issues.slice(0, most).map(({ facts, status }): SnapshotEntry => ({
     repository: facts.repo,
@@ -231,6 +257,7 @@ export function snapshotOf(list: StatusList, options: SnapshotOptions): StatusSn
       .slice(0, MOST_PARTS)
       .map(({ number, issue, done }) => ({ number, issue, done })),
     ...workOf(list.work.get(formatIssueThreadKey(facts.forge, facts.repoId, facts.issue)), runMost),
+    ...(runMost === 0 ? {} : { path: pathOf(facts.path) }),
   }));
   const counts = (
     states: readonly string[],

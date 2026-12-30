@@ -135,6 +135,33 @@ describe("issue status reader", () => {
     return read;
   };
 
+  it("tells both accounts alike what happened and when, of this issue only", async () => {
+    const answered = (run: string, repoId: string, issue: number, at: string) =>
+      owner.db.query(
+        `INSERT INTO plan_answer (run_id, nonce, raw_answer, forge, repo_id, issue, created_at)
+         VALUES ($1, $1, $2, 'main', $3, $4, $5)`,
+        [run, SECRET, repoId, issue, at],
+      );
+    await answered("plan-1", "4711", 12, "2026-12-01T09:30:00Z");
+    await answered("plan-2", "4711", 12, "2026-12-01T09:50:00Z");
+    await answered("plan-3", "99", 12, "2026-12-01T09:40:00Z");
+    await owner.db.query(
+      `UPDATE build_item SET result = '{"commit":"a","planDigest":"b","base":"c"}', result_at = '2026-12-01T11:00:00Z'
+        WHERE repo_id = '4711' AND issue = 12`,
+    );
+    const { issues } = await both({ repos: null, repo: "octo-org/widgets" });
+    const facts = issues.find((entry) => entry.facts.issue === 12)?.facts;
+    assert.deepEqual(
+      facts?.path?.map(({ step, at }) => [step, at.toISOString().slice(11, 16)]),
+      [
+        ["built", "11:00"],
+        ["planned", "09:50"],
+        ["planned", "09:30"],
+        ["opted-in", "09:00"],
+      ],
+    );
+  });
+
   it("gives the unfinished issues and the ones that stopped lately, to both accounts alike", async () => {
     const list = await both({ repos: null, repo: "octo-org/widgets" });
     assert.deepEqual(

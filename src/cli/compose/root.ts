@@ -19,6 +19,7 @@ import { holdOwnership, repoIdOfLease } from "../../core/ownership.js";
 import type { HoldResult, OwnershipDecision } from "../../core/ownership.js";
 import { createRepoOwnershipStore } from "../../core/ownershipPg.js";
 import { PgJobStore } from "../../core/queue.js";
+import { mayHaveForgotten } from "../../core/installation.js";
 import { agreeToRepoId } from "../../core/repoAgreements.js";
 import { PgRetryBudgetStore } from "../../core/retryBudgetStore.js";
 import { PgRuntimeConfigStore } from "../../core/runtimeConfig.js";
@@ -340,7 +341,8 @@ export async function composeWorker(
   };
   const decide = (repo: RepoRef): Promise<OwnershipDecision> => ownershipOf(ownershipInput, repo);
   const state = createStateStores(db, forges, fence);
-  const effects = new PgEffectLedger(db, { fence });
+  const looksFirst = await mayHaveForgotten(db, log).catch(closeAndThrow);
+  const effects = new PgEffectLedger(db, { fence, looksFirst });
   const isLastLook = lastLookOf(effects);
   const { agentStep, loopGovernor } = await composeSteps({
     ...{ config, runtime, forges, db, log, metrics, protect, secrets, state, effects, fence },
