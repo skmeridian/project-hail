@@ -365,6 +365,9 @@ export function decideLook(input: DecideLookInput): LookDecision {
   }
 
   if (saved(row) && row.held === null && !outdated) {
+    // It has no turn to wait for any more, so the order says nothing about it but this.
+    if (row.order?.kind === "not-now")
+      return say("wait", "build-not-startable", "A person marked it not now.");
     if (!input.openCount.ok)
       return unreadWait(
         input,
