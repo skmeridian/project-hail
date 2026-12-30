@@ -70,6 +70,8 @@ Every stop leaves one comment on the issue with what stopped, why, and what you 
 
 A look at an issue may start an agent, so it takes a turn among the reviews, fixes and builds. When one of those is running, a short look waits for it too, for example the one that says that somebody else changed the branch. Nothing is lost by that: each look reads everything anew. It is not a kind of job of its own, because a worker with `jobs.concurrency: 1`, which small machines need, would run it after the others all the same.
 
+A finished build that is on hold, or whose issue somebody marked "not now", still counts as one of `build.max_open_prs`. With as many of those as the limit, nothing new is built until a person changes one.
+
 ## When the pull request waits for you
 
 - **Something needs a person:** money, art or another matter from `build.ask_first` that no approval of the plan covered. The pull request opens on hold.
