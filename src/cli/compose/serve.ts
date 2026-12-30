@@ -1,5 +1,9 @@
-import type { ConfigOrigin } from "../../config/load.js";
 import type { HailConfig } from "../../config/types.js";
+import { readSiteTree } from "../../core/siteTree.js";
+import { SITE_SETTINGS_LOOK_MS } from "../../core/workerLoop.js";
+import type { FollowedSite } from "./siteConfig.js";
+import type { Clock } from "../../core/types.js";
+import { siteWatch } from "./siteWatch.js";
 import type { Db, Queryable } from "../../core/db.js";
 import { isRepoIdKnown } from "../../core/repoNames.js";
 import { createGitHubWebhookSource } from "../../forge/github/index.js";
@@ -11,6 +15,7 @@ import type { ListenOptions } from "../../webhook/server.js";
 import type { WebhookDeps } from "../../webhook/types.js";
 import { composeLogging, requireServed } from "./base.js";
 import { followConfig } from "./configNow.js";
+import type { ConfigSource } from "./configNow.js";
 import type { ConfigNow } from "./configNow.js";
 import { forgesInUse, listedRepo } from "./forges.js";
 import { composeMetrics } from "./metrics.js";
@@ -99,7 +104,19 @@ export function servesRepo(current: ConfigNow, db: Queryable): WebhookDeps["serv
   };
 }
 
-/** Listens until a stop request, then lets the requests in flight finish. */
+/** Ends when other settings count now. Never, where the file allows no changes. */
+async function otherSettings(
+  changed: (() => Promise<boolean>) | undefined,
+  clock: Pick<Clock, "sleep">,
+  signal: AbortSignal,
+): Promise<void> {
+  if (changed === undefined) return new Promise(() => undefined);
+  while (!signal.aborted && !(await changed())) {
+    await clock.sleep(SITE_SETTINGS_LOOK_MS, signal).catch(() => undefined);
+  }
+}
+
+/** Listens until a stop request or other settings, then lets the requests in flight finish. */
 async function serveUntilStopped(
   {
     sources,
@@ -107,11 +124,13 @@ async function serveUntilStopped(
     log,
     current,
     reporting,
+    settingsChanged,
   }: Pick<ReturnType<typeof composeLogging>, "log"> & {
     readonly sources: ReadonlyMap<string, WebhookSource>;
     readonly db: Db;
     readonly current: ConfigNow;
     readonly reporting: ProcessMetrics;
+    readonly settingsChanged: (() => Promise<boolean>) | undefined;
   },
   { clock, onStop }: Pick<HostRuntime, "clock" | "onStop">,
   listen: ListenOptions,
@@ -135,6 +154,7 @@ async function serveUntilStopped(
       },
     }),
   });
+  const ended = new AbortController();
   let removeStop = (): void => undefined;
   const stopped = new Promise<void>((resolve) => {
     removeStop = onStop(resolve);
@@ -146,7 +166,8 @@ async function serveUntilStopped(
     });
     // After the webhook port is taken, so a wrong metrics port can never cost a delivery.
     reporting.start(db);
-    await stopped;
+    await Promise.race([stopped, otherSettings(settingsChanged, clock, ended.signal)]);
+    ended.abort();
     await server.close(DRAIN_MS);
   } finally {
     removeStop();
@@ -170,8 +191,11 @@ export async function runServe(
   runtime: HostRuntime,
   options: ListenOptions & {
     readonly schema?: string;
-    readonly origin: ConfigOrigin;
+    /** Where the configuration came from, to notice when it changes. */
+    readonly follow: Pick<ConfigSource, "origin" | "parse">;
     readonly metricsPort?: number;
+    /** What people changed on the website, to end when that changes. Omitted: nobody looks. */
+    readonly site?: FollowedSite;
   },
 ): Promise<void> {
   requireServed(config);
@@ -179,7 +203,7 @@ export async function runServe(
   const { log, secrets } = logging;
   const sources = await composeWebhookSources(config, secrets);
   const { files, clock } = runtime;
-  const current = followConfig(config, { origin: options.origin, files, clock }, log);
+  const current = followConfig(config, { ...options.follow, files, clock }, log);
   const reporting = composeMetrics({
     ...{ config, log, secrets, command: "serve", staysUp: true },
     ...{ fetch: runtime.fetch, clock: runtime.clock },
@@ -188,7 +212,13 @@ export async function runServe(
   });
   const db = await logging.openDb();
   try {
-    await serveUntilStopped({ sources, db, log, current, reporting }, runtime, options);
+    const { site } = options;
+    const settingsChanged =
+      site === undefined
+        ? undefined
+        : siteWatch({ site, read: () => readSiteTree(db), clock, log });
+    const deps = { sources, db, log, current, reporting, settingsChanged };
+    await serveUntilStopped(deps, runtime, options);
   } finally {
     await db.close().catch(() => undefined);
   }

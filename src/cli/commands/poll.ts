@@ -1,4 +1,4 @@
-import { loadConfig } from "../../config/load.js";
+import { loadSiteConfig } from "../compose/siteConfig.js";
 import type { Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
 import { allDone, runPollOnce } from "../compose/scheduled.js";
@@ -42,10 +42,9 @@ export const pollCommand: Command = {
     const configPath = args.flags["config"];
     const schema = args.flags["schema"];
     try {
-      const { config } = await loadConfig({
-        env: context.env,
-        files: context.files,
+      const { config } = await loadSiteConfig(runtimeOf(context), {
         ...(typeof configPath === "string" ? { path: configPath } : {}),
+        ...(typeof schema === "string" ? { schema } : {}),
       });
       const report = await runPollOnce(
         config,

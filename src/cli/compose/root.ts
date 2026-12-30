@@ -89,10 +89,16 @@ import { compareSharedSettings, sharedSettingsOf } from "./sharedSettings.js";
 import { claimWindow } from "./timeLimit.js";
 import type { ClaimWindow, TimeLimit } from "./timeLimit.js";
 import { requestReserve } from "./requestReserve.js";
+import { siteFields, siteRefusal } from "./siteConfig.js";
+import type { FollowedSite } from "./siteConfig.js";
+import { siteWatch } from "./siteWatch.js";
+import { readSiteTree } from "../../core/siteTree.js";
 
 /** How one worker process is asked to run. */
 export interface ComposeWorkerOptions {
   readonly mode: WorkerMode;
+  /** What people changed on the website, and whether it is in the configuration. Omitted: nobody looked. */
+  readonly site?: FollowedSite;
   /** What this host offers; a worker claims only kinds whose needs it covers. Empty: short jobs only. */
   readonly capabilities: ReadonlySet<JobNeed>;
   /** Replaces the loop governor, for tests that bound nothing. Default: the one over the Postgres stores. */
@@ -317,6 +323,10 @@ export async function composeWorker(
     await leftBehind(now);
     return now;
   };
+  const siteSettingsChanged =
+    options.site === undefined
+      ? undefined
+      : siteWatch({ site: options.site, read: () => readSiteTree(db), clock, log });
   const foreign = foreignReposReader(db, {
     ...{ config, instanceId, workerId, ttlMs },
     leaseKeyOf: (repo) => identities.leaseKeyOf(repo),
@@ -504,7 +514,13 @@ export async function composeWorker(
           pass();
         });
         // A worker whose log is broken from the start claims nothing: this line has failed by then.
-        log.event("worker.starting", { mode: options.mode });
+        log.event("worker.starting", {
+          mode: options.mode,
+          ...(options.site === undefined ? {} : siteFields(options.site)),
+        });
+        if (options.site?.state === "refused") {
+          log.event("config.site-refused.warn", siteRefusal(options.site));
+        }
         for (const line of liveWrites(config)) {
           log.event("worker.live", { repo: line.repo, steps: [...line.steps] });
           warn(`${liveSentence(line)}\n`);
@@ -558,6 +574,7 @@ export async function composeWorker(
               log,
             }),
             drainRequested: () => stops > 0,
+            ...(siteSettingsChanged === undefined ? {} : { siteSettingsChanged }),
             onJobEnd: jobCounters.onJobEnd,
             takeExpiredWaits: async () =>
               (await takeExpired()) + (await announceUnstarted(workerId)),

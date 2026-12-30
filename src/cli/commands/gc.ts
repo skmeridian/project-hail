@@ -1,4 +1,4 @@
-import { loadConfig } from "../../config/load.js";
+import { loadSiteConfig } from "../compose/siteConfig.js";
 import type { Command } from "../commands.js";
 import { EXIT_FAILURE, EXIT_OK } from "../commands.js";
 import { formatCleanup, isComplete, runCleanup } from "../compose/cleanup.js";
@@ -47,10 +47,9 @@ export const gcCommand: Command = {
     const schema = args.flags["schema"];
     const gone = args.flags["host-gone"];
     try {
-      const { config } = await loadConfig({
-        env: context.env,
-        files: context.files,
+      const { config } = await loadSiteConfig(runtimeOf(context), {
         ...(typeof configPath === "string" ? { path: configPath } : {}),
+        ...(typeof schema === "string" ? { schema } : {}),
       });
       const logLine = (line: string): void => {
         context.stderr(`${line}\n`);

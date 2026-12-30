@@ -1,5 +1,5 @@
 import { ConfigError } from "./errors.js";
-import { parseConfigText } from "./parse.js";
+import { parseConfig, readYaml } from "./parse.js";
 import { parseSecretRef } from "./schema/primitives.js";
 import type { HailConfig } from "./types.js";
 
@@ -104,10 +104,11 @@ export function chooseOrigin(options: Pick<LoadOptions, "path" | "env">): Config
  */
 export async function loadConfig(
   options: LoadOptions,
-): Promise<{ readonly config: HailConfig; readonly origin: ConfigOrigin }> {
+): Promise<{ readonly config: HailConfig; readonly raw: unknown; readonly origin: ConfigOrigin }> {
   const origin = chooseOrigin(options);
   if (origin.kind === "env") {
-    return { config: parseConfigText(decodeInline(options.env[ENV_INLINE] ?? "").text), origin };
+    const raw = readYaml(decodeInline(options.env[ENV_INLINE] ?? "").text);
+    return { config: parseConfig(raw), raw, origin };
   }
   let text: string;
   try {
@@ -121,7 +122,8 @@ export async function loadConfig(
           : "the configuration file given on the command line";
     return fail(`cannot read ${what}`);
   }
-  return { config: parseConfigText(text), origin };
+  const raw = readYaml(text);
+  return { config: parseConfig(raw), raw, origin };
 }
 
 /**

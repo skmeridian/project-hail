@@ -21,6 +21,23 @@ const websiteReaders = z
 
 /** Optional destinations and account-specific views for the status site. */
 export const website = z.strictObject({
+  /** What a person may change on the website. Nothing writes such a change yet. */
+  changes: z
+    .strictObject({
+      enabled: z.boolean().default(false),
+      /** Account ids of the people who may change something. They need rights on the code host as well. Nothing calls it yet. */
+      accounts: z
+        .array(z.string().regex(/^\d{1,20}$/u, "must be an account id of at most 20 digits"))
+        .max(200)
+        .default([]),
+      /** How far each limit can be raised, by path. Without an entry it can only be lowered. */
+      max: z.record(z.string(), z.union([z.number().positive(), duration])).optional(),
+      /** Settings that ask a person, by path, which the website may make looser than the file. */
+      loosen: z.array(z.string()).optional(),
+      /** The models that each agent may get, by agent. */
+      models: z.record(z.string(), z.array(text)).optional(),
+    })
+    .optional(),
   push: z
     .strictObject({
       url: z

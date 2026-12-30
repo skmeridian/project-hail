@@ -7,7 +7,8 @@
     "test/config/schema.test.ts",
     "test/config/load.test.ts",
     "test/config/resolve.test.ts",
-    "test/config/published.test.ts"
+    "test/config/published.test.ts",
+    "test/config/siteSettings.test.ts"
   ],
-  "limits": "Reachable through `hail config check` and `hail worker`. Many keys are accepted and validated but consumed by nothing, because the modules they configure are not composed."
+  "limits": "Reachable through `hail config check` and `hail worker`. Pure website setting paths, overlays, limits, model allowlists and source precedence are unit-tested; no website, database storage or worker applies changes. Many other keys are accepted and validated but consumed by nothing, because the modules they configure are not composed."
 }

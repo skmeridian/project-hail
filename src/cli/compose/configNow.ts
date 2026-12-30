@@ -31,6 +31,8 @@ export interface ConfigSource {
   readonly origin: ConfigOrigin;
   readonly files: ConfigFiles;
   readonly clock: Pick<Clock, "sleep">;
+  /** How the first configuration was made from its text. Omitted: from the text alone. */
+  readonly parse?: (text: string) => HailConfig;
 }
 
 /**
@@ -85,7 +87,7 @@ export function followConfig(
   const judge = (text: string | null): HailConfig | string => {
     if (text === null) return "unreadable";
     try {
-      const next = parseConfigText(text);
+      const next = (source.parse ?? parseConfigText)(text);
       return next.default_forge === first.default_forge ? next : "default-forge-changed";
     } catch {
       return "invalid";

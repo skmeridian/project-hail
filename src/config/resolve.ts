@@ -8,6 +8,7 @@ import { DEFAULT_PERMISSIONS } from "./schema/access.js";
 import { uniqueAccounts } from "./schema/primitives.js";
 import { repoSettings } from "./schema/root.js";
 import type { root } from "./schema/root.js";
+import { siteSetting } from "./siteSettingList.js";
 import type { AuthzConfig, HailConfig, RepoConfig } from "./types.js";
 
 type Root = z.output<typeof root>;
@@ -39,6 +40,7 @@ export function resolveConfig(
   checkInstallation(parsed, issues);
 
   const rawRoot = isPlainObject(raw) ? raw : {};
+  checkSiteChanges(parsed, issues);
   checkSecrets(rawRoot, issues);
   for (const [id, reviewer] of Object.entries(parsed.reviewers)) {
     if (reviewer.type !== "agent") continue;
@@ -122,6 +124,22 @@ export function resolveConfig(
   const installation = omit(parsed, ["defaults", "repos", "default_forge"]);
   const unlisted = viewOf(parsed.defaults, "off", true);
   return { config: deepFreeze({ ...installation, default_forge: defaultForge, repos, unlisted }) };
+}
+
+/** What `website.changes` names has to be there, or a limit would hold nothing without a word. */
+function checkSiteChanges({ website, agents }: Root, issues: IssueList): void {
+  const { max = {}, loosen = [], models = {} } = website?.changes ?? {};
+  const at = ["website", "changes"];
+  for (const path of Object.keys(max))
+    if (siteSetting(path)?.guard !== "cost")
+      issues.add([...at, "max", path], "is not a limit that can be raised on the website");
+  loosen.forEach((path, index) => {
+    if (siteSetting(path)?.guard !== "gate")
+      issues.add([...at, "loosen", index], "is not a setting that asks a person");
+  });
+  for (const agent of Object.keys(models))
+    if (!Object.hasOwn(agents, agent))
+      issues.add([...at, "models", agent], "must name an agent under agents");
 }
 
 /** A repository's settings with everything that is derived from them. */

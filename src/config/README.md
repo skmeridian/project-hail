@@ -4,18 +4,22 @@
 
 **Allowed dependencies:** `src/util`, `src/secrets` (which itself depends only on `src/util`) and third-party libraries (`zod`, `yaml`). The secrets module owns the rules for the `secrets:` section, so configuration delegates to it instead of repeating them. Configuration imports no other module of this repository, and no other module imports configuration: composition code (the CLI) loads it once and hands each module plain options. Where the schema must agree with another module (the authorization actions and their defaults, the ids and parameters of the optional rules), it mirrors the values and a test compares the two.
 
-| File                                | Holds                                                                                                       |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `types.ts`                          | The contract: `HailConfig`, `RepoConfig` and the section types                                              |
-| `schema/`                           | The zod schema, one file per group of sections; `schema/root.ts` assembles the document                     |
-| `parse.ts`                          | YAML text or plain data in, validated and frozen `HailConfig` out (pure)                                    |
-| `resolve.ts`, `merge.ts`, `checks/` | Layering `repos.<slug>` over `defaults`, and the rules that span several settings (pure)                    |
-| `load.ts`                           | Choosing the source (explicit path, `HAIL_CONFIG`, `HAIL_CONFIG_FILE`, default file), `readSecret`          |
-| `nodeFiles.ts`                      | The only file-system access, behind the `ConfigFiles` interface                                             |
-| `check.ts`                          | `checkConfig`: the logic of `hail config check` (problems, warnings, effective values per repository), pure |
-| `stops.ts`                          | What a file that is not a valid configuration still says clearly: which repositories are to stop (pure)     |
-| `stages.ts`                         | `stagesOf`: which stages run for a repository and who merges, in words, for the report (pure)               |
-| `jsonSchema.ts`                     | The schema as JSON Schema; `pnpm schema:write` writes it to `schema/hail.config.schema.json`                |
+| File                                | Holds                                                                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `types.ts`                          | The contract: `HailConfig`, `RepoConfig` and the section types                                                      |
+| `schema/`                           | The zod schema, one file per group of sections; `schema/root.ts` assembles the document                             |
+| `parse.ts`                          | YAML text or plain data in, validated and frozen `HailConfig` out (pure)                                            |
+| `resolve.ts`, `merge.ts`, `checks/` | Layering `repos.<slug>` over `defaults`, and the rules that span several settings (pure)                            |
+| `load.ts`                           | Choosing the source (explicit path, `HAIL_CONFIG`, `HAIL_CONFIG_FILE`, default file), `readSecret`                  |
+| `nodeFiles.ts`                      | The only file-system access, behind the `ConfigFiles` interface                                                     |
+| `check.ts`                          | `checkConfig`: the logic of `hail config check` (problems, warnings, effective values per repository), pure         |
+| `stops.ts`                          | What a file that is not a valid configuration still says clearly: which repositories are to stop (pure)             |
+| `stages.ts`                         | `stagesOf`: which stages run for a repository and who merges, in words, for the report (pure)                       |
+| `jsonSchema.ts`                     | The schema as JSON Schema; `pnpm schema:write` writes it to `schema/hail.config.schema.json`                        |
+| `siteSettingList.ts`                | The closed list of settings that a person may change on the website                                                 |
+| `siteSettings.ts`                   | Such changes on top of the file: whether the file allows them, what results, and where each value comes from (pure) |
+
+`src/cli/compose/siteConfig.ts` puts the two together with what `src/core/siteTree.ts` keeps. Nothing writes a change from the website yet.
 
 **Rules:**
 
@@ -35,3 +39,5 @@
 After changing the schema, run `pnpm schema:write` and update `docs/configuration.md`; tests fail when the published JSON Schema or the reference page disagrees with the code.
 
 Status: schema, loader, per-repository resolution and `checkConfig` are implemented and tested. The `plan` role reuses role staffing and is checked as read-only for agent fit and reading-outside locks. Planner execution is not wired. The mappers from configuration to each module's options are in `src/cli/compose`; no command calls them yet. `hail config check` (in `src/cli/commands/configCheck.ts`) prints what `checkConfig` and `formatConfigCheck` produce.
+
+Nothing applies a change from the website yet.

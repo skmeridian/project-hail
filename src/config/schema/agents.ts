@@ -186,7 +186,7 @@ export const AGENT_ROLES = ["review", "fix", "resolve", "plan", "external"] as c
  * Who does what. The capability profile of each role is fixed, not
  * configurable: `review` and `plan` are always read-only, `fix`, `resolve`
  * and `build` always write only inside the workspace. No role can push or
- * reach the code host. Nothing runs `plan` or `build` yet. Omitted, `plan`
+ * reach the code host. Omitted, `plan`
  * uses the `review` assignment and `build` uses the `fix` assignment.
  */
 export const roles = z
@@ -195,9 +195,9 @@ export const roles = z
     fix: role.optional(),
     /** Resolves real content conflicts. Omitted: the `fix` assignment is used. */
     resolve: role.optional(),
-    /** Reads only. Omitted: the `review` assignment is used. Nothing runs it yet. */
+    /** Reads only. Omitted: the `review` assignment is used. */
     plan: role.optional(),
-    /** Writes only inside its workspace. Omitted: the `fix` assignment is used. Nothing runs it yet. */
+    /** Writes only inside its workspace. Omitted: the `fix` assignment is used. */
     build: role.optional(),
   })
   .prefault({});

@@ -72,6 +72,14 @@ function ports(over: Partial<DoctorPorts> = {}): DoctorPorts {
 }
 
 describe("doctor judgements", () => {
+  it("says when the changes made on the website are not used", () => {
+    const about = (website: "refused" | "unread") =>
+      judgeConfig({ state: "loaded", warnings: 0, stopsWorker: false, website });
+    assert.equal(about("refused").level, "problem");
+    assert.match(about("refused").detail, /config check --stored/u);
+    assert.equal(about("unread").level, "problem");
+  });
+
   it("names a problem, a warning and an ok without a setting's value", () => {
     assert.equal(judgeConfig({ state: "invalid" }).level, "problem");
     assert.equal(
