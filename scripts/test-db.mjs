@@ -3,6 +3,7 @@
 // - Skips cleanly (exit 0, with a message) when HAIL_TEST_DATABASE_URL is unset,
 //   so `pnpm test:db` is safe to run anywhere.
 // - Exits 0 with a message when there are no integration tests yet.
+// - `--shard=1/2` runs the first of two parts; any other argument is an error.
 //
 // Written without shell-isms so it behaves the same on Linux, macOS and Windows.
 import { spawnSync } from "node:child_process";
@@ -11,6 +12,12 @@ import { join } from "node:path";
 
 const SUFFIX = ".dbtest.ts";
 const ROOT = "test";
+
+const args = process.argv.slice(2);
+if (args.length > 1 || args.some((arg) => !/^--shard=[1-9]\d*\/[1-9]\d*$/.test(arg))) {
+  console.error("test:db: the only argument is --shard=<part>/<parts>.");
+  process.exit(1);
+}
 
 if (!process.env["HAIL_TEST_DATABASE_URL"]) {
   console.log(
@@ -33,7 +40,14 @@ if (files.length === 0) {
 // Integration tests share one database, so run the files one at a time.
 const result = spawnSync(
   process.execPath,
-  ["--import", "tsx", "--test", "--test-concurrency=1", ...files],
+  [
+    "--import",
+    "tsx",
+    "--test",
+    "--test-concurrency=1",
+    ...args.map((arg) => `--test-${arg.slice(2)}`),
+    ...files,
+  ],
   { stdio: "inherit" },
 );
 
