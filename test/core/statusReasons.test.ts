@@ -6,6 +6,7 @@ import { READER_SQL, withLists } from "../../scripts/reader-codes.js";
 import { CONDITIONS, explainReason, publicCode } from "../../src/core/statusReasons.js";
 import { UNIVERSAL_PREDICATES } from "../../src/pipeline/gate/predicates.js";
 import { MERGE_PRECONDITIONS } from "../../src/pipeline/merge/preconditions.js";
+import { BUILD_PROOF_PREDICATE_ID } from "../../src/policy/buildProof.js";
 import { RISKY_CHANGE_PREDICATE_ID } from "../../src/policy/rules.js";
 import { RULES } from "../../src/policy/rules/catalogue.js";
 import { SECURITY_PREDICATES } from "../../src/security/gate.js";
@@ -91,6 +92,7 @@ describe("explainReason", () => {
   it("knows every condition and rule, whatever became of it", () => {
     const ids = [
       ...[...UNIVERSAL_PREDICATES, ...MERGE_PRECONDITIONS, ...SECURITY_PREDICATES],
+      { id: BUILD_PROOF_PREDICATE_ID },
       ...[{ id: RISKY_CHANGE_PREDICATE_ID }, ...RULES.map(({ id }) => ({ id: `rule-${id}` }))],
     ].map(({ id }) => id);
     assert.ok(ids.length > 35);

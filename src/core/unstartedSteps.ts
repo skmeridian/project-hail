@@ -8,9 +8,13 @@ import type { WorkerPresence } from "./workerPresence.js";
 /**
  * The steps that a worker with short capabilities never claims, derived from
  * the needs of each kind, without those that another wait bounds: the gate
- * bounds the wait for a scan.
+ * bounds the wait for a scan. A look at an issue has no pull request to put a
+ * notice on; `hail status` shows that it waits.
  */
-const WATCHED_KINDS = JOB_KINDS.filter((kind) => JOB_NEEDS[kind].length > 0 && kind !== "run.scan");
+const UNWATCHED: ReadonlySet<JobKind> = new Set(["run.scan", "run.build-look"]);
+const WATCHED_KINDS = JOB_KINDS.filter(
+  (kind) => JOB_NEEDS[kind].length > 0 && !UNWATCHED.has(kind),
+);
 
 /** How many notice jobs one step gets at most, when each of them fails for good. */
 const MAX_ANNOUNCEMENTS = 3;

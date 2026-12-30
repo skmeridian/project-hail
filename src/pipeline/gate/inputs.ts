@@ -84,6 +84,13 @@ export interface ChecksInput {
    * `checks-not-reported` on a `pending` one only changes the text.
    */
   readonly reason?: string;
+  /**
+   * What the required checks said, whatever the settings let pass. `success`:
+   * there is one, and each succeeded. `success-or-queue`: so did each, except
+   * those that were skipped and run only in a merge queue by configuration.
+   * `none`: no check is required. `other`: anything else. Absent: not known.
+   */
+  readonly results?: "success" | "success-or-queue" | "none" | "other";
   /** On a `pending` verdict: a required check does not start before somebody allows it. */
   readonly awaitsPerson?: true;
   /**
@@ -245,6 +252,11 @@ export interface GateInputs {
     readonly named?: boolean;
   }[];
   readonly budget: BudgetInput;
+  /**
+   * What the build behind a pull request of Hail's own left open, by kind.
+   * Absent: Hail did not build it.
+   */
+  readonly buildOpen?: Readable<readonly string[]>;
   /** Whether Hail merges into the branch the pull request points at. */
   readonly base: Readable<BaseInput>;
   /**

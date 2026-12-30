@@ -67,7 +67,7 @@ const SCANS = ["secrets-clean", "vulns-within-policy", "lost-base-changes"];
 export const ENDS_BY_ITSELF: ReadonlySet<string> = new Set([
   ...["checks-pending", "checks-transient", "checks-wrong-head", "ci-scripts-pending"],
   ...["external-pending", "mergeability-unknown", "new-comments", "stale"],
-  ...["risky-change-approver-unread", "risky-change-stale"],
+  ...["build-proof-approver-unread", "risky-change-approver-unread", "risky-change-stale"],
   ...["rate-limited", "read-transient"],
   ...SCANS.flatMap((id) => [`${id}-pending`, `${id}-stale`]),
 ]);
@@ -84,7 +84,8 @@ export const ENDS_BY_ITSELF: ReadonlySet<string> = new Set([
  * younger than its push, so a pusher who is still unknown then stays unknown.
  */
 export const NEEDS_SOMEBODY: ReadonlySet<string> = new Set([
-  ...["approvals-after-push", "approvals-missing", "risky-change-unapproved"],
+  ...["approvals-after-push", "approvals-missing", "build-proof-unread", "build-unproven"],
+  ...["risky-change-unapproved"],
   ...["base-stacked", "checks-missing", "draft", "push-permission-unknown"],
   ...["base-drift-unknown", "checks-unreadable", "command-role-unread", "last-pusher-unknown"],
   ...["unreadable", ...SCANS.map((id) => `${id}-unreadable`)],

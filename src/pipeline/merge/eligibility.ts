@@ -42,6 +42,7 @@ export const APPROVAL_WAITS: readonly string[] = [
   "rule-human-approvals",
   "rule-dependency-added-needs-approval",
   "risky-change-unapproved",
+  "build-unproven",
 ];
 
 /** Whether the merge policy lets only a branch that contains the tip of its base be merged. Pure. */

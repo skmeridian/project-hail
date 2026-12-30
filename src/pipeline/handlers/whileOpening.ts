@@ -10,12 +10,11 @@ const AGAIN_MS = 60_000;
 
 /** Whether an issue row in `opening` names the head branch of the job's pull request. */
 async function isOpening(deps: HandlerDeps, ctx: HandlerContext): Promise<boolean> {
-  const { planning } = deps.agentStep;
   const pr = prOf(deps, ctx.job);
-  if (pr === null || planning === undefined) return false;
+  if (pr === null) return false;
   const { repo } = pr;
   // Also with building switched off: what was begun is still open. Almost always there is none.
-  const begun = await planning.items.begun(repo.forgeId);
+  const begun = await deps.builds.begun(repo.forgeId);
   const rows = begun.filter(({ state }) => state === "opening");
   if (rows.length === 0) return false;
   const host = deps.forges.get(repo.forgeId);

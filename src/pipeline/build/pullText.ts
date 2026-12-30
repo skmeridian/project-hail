@@ -63,7 +63,6 @@ export function pullTitle(input: {
 const PROVED_BY_CHECKS: Readonly<Record<string, string>> = {
   "red-base": "The checks fail on the base branch too.",
   "known-failures": "Some tests fail on the base branch too.",
-  "not-proven": "No test that fails without the change could be shown.",
 };
 
 const list = (title: string, lines: readonly string[]): string[] => {
@@ -105,7 +104,7 @@ export function pullBody(input: {
           .replace(/<(?=!--)/gu, "< "),
       ),
     );
-  const held = facts.holds.filter(({ kind }) => kind === "concern");
+  const held = facts.holds.filter(({ kind }) => PROVED_BY_CHECKS[kind] === undefined);
   const checks = facts.holds.flatMap(({ kind }) => PROVED_BY_CHECKS[kind] ?? []);
   const { part } = input;
   return [

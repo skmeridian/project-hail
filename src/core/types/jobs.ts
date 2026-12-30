@@ -102,8 +102,8 @@ export const JOB_NEEDS: Readonly<Record<JobKind, readonly JobNeed[]>> = {
   "run.notice": [],
   // A review by a local agent on behalf of an external reviewer.
   "run.external-agent": ["workspace", "agent"],
-  // One look at one issue. Nothing enqueues it until a handler exists.
-  "run.build-look": [],
+  // One look at one issue. It may plan or build in the same job.
+  "run.build-look": ["workspace", "agent"],
 };
 
 /** Background work nobody waits for. None of it starts an agent. */
