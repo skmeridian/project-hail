@@ -126,7 +126,7 @@ export class PgJobStore implements JobStoreExt {
         }
         const recorded = await tx.query(
           `INSERT INTO delivery (forge_id, delivery_guid, event, action, repo, payload)
-           VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+           VALUES ($1, $2, $3, $4, $5, '{}'::jsonb)
            ON CONFLICT (forge_id, delivery_guid) DO NOTHING
            RETURNING id`,
           [
@@ -135,7 +135,6 @@ export class PgJobStore implements JobStoreExt {
             delivery.event,
             delivery.action,
             delivery.repo,
-            JSON.stringify(delivery.payload),
           ],
         );
         if (recorded.rowCount === 0) {

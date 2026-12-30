@@ -14,6 +14,14 @@ describe("retention rules", () => {
     assert.equal(where("job"), "state IN ('done', 'failed')");
     assert.equal(where("resource"), "state = 'released'");
     assert.equal(where("agent_run"), "finished_at IS NOT NULL");
+    assert.deepEqual(
+      rules.find((rule) => rule.table === "event_arrival"),
+      {
+        table: "event_arrival",
+        timeColumn: "looked_at",
+        keepDays: DEFAULT_RETENTION_DAYS.delivery,
+      },
+    );
     const processed = rules.find((rule) => rule.table === "processed_event");
     assert.deepEqual(processed, {
       table: "processed_event",

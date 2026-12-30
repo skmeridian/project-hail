@@ -1,6 +1,8 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 import { html } from "../util/html.js";
+import { APP_ROUTES, appRoute } from "./appRoutes.js";
+import type { UseOnce } from "./appSignin.js";
 import { receive } from "./receive.js";
 import { STATUS_PAGE_CSP } from "./statusPageStyle.js";
 import { statusPage } from "./statusPage.js";
@@ -37,6 +39,8 @@ export interface SiteSettings {
   readonly sessionSecret?: string;
   readonly githubClientId?: string;
   readonly githubClientSecret?: string;
+  /** Chat apps may be connected. They are other people's computers, so a site at `localhost` never takes any. */
+  readonly apps?: boolean;
   /** The site runs on the computer of Hail, so `http://localhost:<port>` is an origin too. */
   readonly local?: boolean;
 }
@@ -63,7 +67,7 @@ export interface SitePorts {
   ) => Promise<T>;
   /** The status as it is now, for a site next to the database. */
   readonly read?: () => Promise<Envelope>;
-  readonly consumeSignin: (state: string, expiresAt: number) => Promise<boolean>;
+  readonly useOnce: UseOnce;
   readonly viewFor: (envelope: Envelope, accountId: string) => Promise<StatusSnapshot | null>;
   readonly fetch: (
     url: string,
@@ -199,6 +203,10 @@ function issueSession(account: string, secret: string, now: Date): string {
   return `${fields}.${mac(secret, "hail-session-v1", fields)}`;
 }
 
+/** The policy of a page with a form, which may lead to these places. */
+const formPolicy = (places: string): string =>
+  STATUS_PAGE_CSP.replace("form-action 'none'", `form-action ${places}`);
+
 /** What an address of one issue or pull request names, in the view of the account only. */
 function entryOf(snapshot: StatusSnapshot, query: URLSearchParams): SnapshotEntry | undefined {
   if ([...query.keys()].sort().join() !== "kind,number,repo") return undefined;
@@ -227,9 +235,73 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
       ? { envelope: parsed.envelope, arrivedAt: stored.arrivedAt }
       : null;
   };
+  /** Sends the browser to GitHub. `back`: where it goes on afterwards, always an address of this site. */
+  const signIn = (now: Date, back = "/"): SiteResponse => {
+    const { origin, githubClientId = "", sessionSecret = "" } = ports.settings;
+    const state = randomBytes(32).toString("base64url");
+    const verifier = randomBytes(32).toString("base64url");
+    const until = String(now.getTime() + SIGNIN_MS);
+    const fields = `${state}.${verifier}.${until}.${Buffer.from(back).toString("base64url")}`;
+    // A browser drops a cookie that is larger, and the way back would fail without a word.
+    if (fields.length > 3_800) return response(400, page(LOGIN_FAILED), HTML);
+    const encoded = `${fields}.${mac(sessionSecret, "hail-signin-v1", fields)}`;
+    const query = new URLSearchParams({
+      client_id: githubClientId,
+      redirect_uri: `${origin ?? ""}/callback`,
+      state,
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge_method: "S256",
+    });
+    return response(302, "", {
+      location: `https://github.com/login/oauth/authorize?${query.toString()}`,
+      "set-cookie": cookie(SIGNIN_COOKIE, encoded, 600),
+    });
+  };
+  const forApp = async (request: SiteRequest, secret: string): Promise<SiteResponse> => {
+    const now = ports.now();
+    const { method, path, headers, body } = request;
+    const token = cookieValue(headers, SESSION_COOKIE);
+    const account = parseSession(token, secret, now);
+    const reply = await appRoute(
+      {
+        ...{ origin: ports.settings.origin ?? "", secret, log: ports.log },
+        useOnce: (id, until) => ports.useOnce(`app:${id}`, until),
+        view: async (reader, at) => {
+          const shown = await present(at);
+          if (shown === null) return "none";
+          const snapshot = await ports.viewFor(shown.envelope, reader);
+          const { arrivedAt } = shown;
+          return snapshot && { snapshot, ...(arrivedAt === undefined ? {} : { arrivedAt }) };
+        },
+      },
+      {
+        ...{ method, path, headers, body, now },
+        session: account === null || token === null ? null : { account, cookie: token },
+      },
+    );
+    if (reply.signIn !== undefined) return signIn(now, reply.signIn);
+    // A browser also asks the policy where the answer to a form may lead.
+    const policy =
+      reply.formTo === undefined
+        ? {}
+        : { "content-security-policy": formPolicy(`'self' ${reply.formTo}`) };
+    return response(reply.status, reply.body ?? "", { ...reply.headers, ...policy });
+  };
   return async (request) => {
     const { method, path } = request;
     if (path === "/snapshot" && transact === undefined) return response(404);
+    const appMethods = ports.settings.apps === true ? APP_ROUTES.get(path) : undefined;
+    if (appMethods !== undefined) {
+      if (!appMethods.includes(method)) return response(405, "", { allow: appMethods.join(", ") });
+      if (missing(ports.settings, path).length > 0 || ports.settings.local === true)
+        return response(503);
+      try {
+        return await forApp(request, ports.settings.sessionSecret ?? "");
+      } catch {
+        ports.log("site.app.failed");
+        return response(503);
+      }
+    }
     if (
       ![
         "/snapshot",
@@ -288,24 +360,7 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
       );
       return response(result);
     }
-    if (path === "/sign-in") {
-      const state = randomBytes(32).toString("base64url");
-      const verifier = randomBytes(32).toString("base64url");
-      const fields = `${state}.${verifier}.${String(now.getTime() + SIGNIN_MS)}`;
-      const encoded = `${fields}.${mac(secret, "hail-signin-v1", fields)}`;
-      const challenge = createHash("sha256").update(verifier).digest("base64url");
-      const query = new URLSearchParams({
-        client_id: ports.settings.githubClientId ?? "",
-        redirect_uri: `${ports.settings.origin}/callback`,
-        state,
-        code_challenge: challenge,
-        code_challenge_method: "S256",
-      });
-      return response(302, "", {
-        location: `https://github.com/login/oauth/authorize?${query.toString()}`,
-        "set-cookie": cookie(SIGNIN_COOKIE, encoded, 600),
-      });
-    }
+    if (path === "/sign-in") return signIn(now);
     if (path === "/callback") {
       const clear = { "set-cookie": clearCookie(SIGNIN_COOKIE) };
       try {
@@ -315,23 +370,25 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
         const token = cookieValue(request.headers, SIGNIN_COOKIE);
         const bits = token?.split(".") ?? [];
         if (
-          bits.length !== 4 ||
+          bits.length !== 5 ||
           bits[0] === undefined ||
           bits[1] === undefined ||
           bits[2] === undefined ||
           bits[3] === undefined ||
+          bits[4] === undefined ||
           state === null ||
           code === null
         )
           throw new Error("refused");
-        const fields = `${bits[0]}.${bits[1]}.${bits[2]}`;
+        const fields = `${bits[0]}.${bits[1]}.${bits[2]}.${bits[3]}`;
         if (
           !constantEqual(state, bits[0]) ||
-          !constantEqual(bits[3], mac(secret, "hail-signin-v1", fields)) ||
+          !constantEqual(bits[4], mac(secret, "hail-signin-v1", fields)) ||
           Number(bits[2]) <= now.getTime()
         )
           throw new Error("refused");
-        if (!(await ports.consumeSignin(bits[0], Number(bits[2])))) throw new Error("refused");
+        if (!(await ports.useOnce(`signin:${bits[0]}`, Number(bits[2]))).first)
+          throw new Error("refused");
         const tokenReply = await ports.fetch("https://github.com/login/oauth/access_token", {
           method: "POST",
           headers: {
@@ -379,7 +436,7 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
           throw new Error("refused");
         ports.log("site.signin.done");
         return response(302, "", {
-          location: "/",
+          location: Buffer.from(bits[3], "base64url").toString("utf8"),
           "set-cookie": [
             clearCookie(SIGNIN_COOKIE),
             cookie(SESSION_COOKIE, issueSession(String(userJson.id), secret, now), 43200),
@@ -442,10 +499,7 @@ export function createSite(ports: SitePorts): (request: SiteRequest) => Promise<
     }
     return response(200, body, {
       "content-type": "text/html; charset=utf-8",
-      "content-security-policy": STATUS_PAGE_CSP.replace(
-        "form-action 'none'",
-        "form-action 'self'",
-      ),
+      "content-security-policy": formPolicy("'self'"),
     });
   };
 }

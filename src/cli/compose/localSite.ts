@@ -1,6 +1,7 @@
 import type { HailConfig } from "../../config/types.js";
 import { viewFor } from "../../web/receive.js";
 import { createSite } from "../../web/site.js";
+import type { UseOnce } from "../../web/appSignin.js";
 import type { SiteRequest, SiteResponse } from "../../web/site.js";
 import { fitEnvelope, parseEnvelope } from "../../web/wire.js";
 import type { Envelope } from "../../web/wire.js";
@@ -35,14 +36,16 @@ export function sharedRead<T>(read: () => Promise<T>, now: () => Date): () => Pr
 }
 
 /** Lets each sign-in end once. Kept in memory: after a restart the code host still takes its code only once. */
-export function onceOnly(now: () => Date): (state: string, expiresAt: number) => Promise<boolean> {
-  const used = new Map<string, number>();
-  return (state, expiresAt) => {
-    const time = now().getTime();
-    for (const [key, until] of used) if (until <= time) used.delete(key);
-    if (used.has(state) || used.size >= MAX_SIGNINS) return Promise.resolve(false);
-    used.set(state, expiresAt);
-    return Promise.resolve(true);
+export function onceOnly(now: () => Date): UseOnce {
+  const used = new Map<string, { readonly until: number; readonly at: number }>();
+  return (id, until) => {
+    const at = now().getTime();
+    for (const [key, note] of used) if (note.until <= at) used.delete(key);
+    const before = used.get(id);
+    if (before !== undefined || used.size >= MAX_SIGNINS)
+      return Promise.resolve({ first: false, usedAt: before?.at ?? 0 });
+    used.set(id, { until, at });
+    return Promise.resolve({ first: true, usedAt: at });
   };
 }
 
@@ -89,7 +92,7 @@ export function composeLocalSite(
       ...{ origin: local.origin, local: true, sessionSecret },
       ...{ githubClientId: setting(CLIENT_ID), githubClientSecret: setting(CLIENT_SECRET) },
     },
-    ...{ now, log, read: sharedRead(read, now), consumeSignin: onceOnly(now) },
+    ...{ now, log, read: sharedRead(read, now), useOnce: onceOnly(now) },
     viewFor: (envelope, accountId) => Promise.resolve(viewFor(envelope, accountId)),
     fetch: async (url, init) => {
       const answer = await runtime.fetch(url, {

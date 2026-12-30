@@ -32,7 +32,10 @@ export const NEEDS = ["read", "post", "push", "merge", "checks"] as const;
 /** One need. */
 export type Need = (typeof NEEDS)[number];
 
-/** The checks `hail doctor --quick` runs. The watcher uses only these. */
+/**
+ * The checks that `hail doctor --quick` always runs; the watcher uses this run.
+ * `backup` and `arrival` join them where backups are set, or an App gets webhooks.
+ */
 export const QUICK_IDS = [
   "config",
   "database",
@@ -552,6 +555,114 @@ const VERSION_NUMBER = /^v?\d+(?:\.\d+)+(?:[-+.][A-Za-z0-9._+-]*)?$/u;
 export function quotedVersion(text: string): string | null {
   const words = text.split(/[\s(),]+/u);
   return words.find((word) => word.length <= 60 && VERSION_NUMBER.test(word)) ?? null;
+}
+
+/** What `events.arrival` found last for one code host that sends events to an App. */
+export type EventArrivalFacts =
+  | { readonly state: "unread"; readonly forgeId: string }
+  | { readonly state: "missing"; readonly forgeId: string }
+  | {
+      readonly state: "record";
+      readonly forgeId: string;
+      readonly lookedAtAgeMs: number;
+      readonly result: "ok" | "quiet" | "failing" | "lost";
+      readonly failed: number;
+      readonly lost: number;
+      readonly newestGoodAt: Date | null;
+    };
+
+/** One line per code host. A judgement that nobody makes is only news while a worker should make it. */
+export function judgeEventArrivals(
+  facts: readonly EventArrivalFacts[],
+  scheduledWorker: boolean,
+): Check[] {
+  return facts.flatMap((fact) => {
+    const about = [subject("forge", fact.forgeId)];
+    if (fact.state === "unread")
+      return [
+        line(
+          "arrival",
+          "warning",
+          "it is not known whether events arrive: the code host could not be asked",
+          about,
+        ),
+      ];
+    if (fact.state === "missing")
+      return scheduledWorker
+        ? [
+            line(
+              "arrival",
+              "warning",
+              "nobody has asked yet whether events arrive; a worker does it every 15 minutes",
+              about,
+            ),
+          ]
+        : [];
+    if (fact.lookedAtAgeMs > 60 * 60_000)
+      return scheduledWorker
+        ? [
+            line(
+              "arrival",
+              "warning",
+              "nobody has asked for over an hour whether events arrive",
+              about,
+            ),
+          ]
+        : [];
+    if (fact.result === "quiet")
+      return [line("arrival", "ok", "no event in the last two hours", about)];
+    if (fact.result === "failing")
+      return [
+        line(
+          "arrival",
+          "problem",
+          `the last ${String(fact.failed)} events did not arrive; look at the address and the secret of the webhook, at the proxy and at hail serve. GitHub shows its tries in the settings of the App under Advanced. Hail still finds what it missed, only later`,
+          about,
+        ),
+      ];
+    if (fact.result === "lost")
+      return [
+        line(
+          "arrival",
+          "problem",
+          `Hail took ${String(fact.lost)} events and has no record of them, as after a restored backup`,
+          about,
+        ),
+      ];
+    return [
+      line(
+        "arrival",
+        "ok",
+        fact.newestGoodAt === null
+          ? "events arrive"
+          : `events arrive; the newest at ${fact.newestGoodAt.toISOString()}`,
+        about,
+      ),
+    ];
+  });
+}
+
+/** The local clock's signed difference from the code host's Date header. */
+export interface ClockSkewFacts {
+  readonly forgeId: string;
+  readonly differenceMs: number;
+}
+
+export function judgeClockSkew(facts: readonly ClockSkewFacts[]): Check[] {
+  return facts.flatMap(({ forgeId, differenceMs }) => {
+    const magnitude = Math.abs(differenceMs);
+    if (magnitude <= 60_000) return [];
+    const direction = differenceMs > 0 ? "ahead" : "behind";
+    const severity: Level = magnitude > 5 * 60_000 ? "problem" : "warning";
+    return [
+      line(
+        "clock",
+        severity,
+        `this computer's clock is ${Math.ceil(magnitude / 1000)} seconds ${direction}; signing in as an App fails from 5 minutes on. On Linux look at timedatectl`,
+        [subject("forge", forgeId)],
+      ),
+    ];
+  });
 }
 
 /** One repository's last event, or a failed read of the whole log. */

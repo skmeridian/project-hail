@@ -17,6 +17,7 @@ import { PgResourceStore } from "../../core/resourcesPg.js";
 import type { Queryable } from "../../core/resourcesPg.js";
 import { readStatus } from "../../core/statusRead.js";
 import { PgWorkerPresenceStore } from "../../core/workerPresence.js";
+import { PgEventArrivalStore } from "../../core/eventArrivalStore.js";
 import { SHADOW_EFFECT_FLAG } from "../../forge/writeGuard.js";
 import { TERMINAL_NOTICE_EFFECT } from "../../pipeline/handlers/common.js";
 import { FIX_PUSH_EFFECT } from "../../pipeline/handlers/fixPush.js";
@@ -156,6 +157,7 @@ export function installation(
   let loaded: HailConfig | null = null;
   let configDir = ".";
   let db: Db | undefined;
+  const clockDifferences = new Map<string, number>();
   const configPath = args.flags["config"];
   const schema = args.flags["schema"];
 
@@ -358,6 +360,12 @@ export function installation(
       const reportedUnreadable = new Set<string>();
       for (const repo of access) {
         const forgeId = repo.forgeId;
+        const dateHeader = (value: string | undefined) => {
+          if (value === undefined) return;
+          const hostTime = Date.parse(value);
+          if (Number.isFinite(hostTime))
+            clockDifferences.set(forgeId, context.clock.now().getTime() - hostTime);
+        };
         const forge = config.forges[forgeId];
         if (forge === undefined) continue;
         if (forge.kind !== "github") {
@@ -373,7 +381,12 @@ export function installation(
         }
         let timer: ReturnType<typeof setTimeout> | undefined;
         const look = await Promise.race([
-          shownAccess(forgeId, config, { forgeId, slug: repo.slug }, deps),
+          shownAccess(
+            forgeId,
+            config,
+            { forgeId, slug: repo.slug },
+            { ...deps, onDateHeader: dateHeader },
+          ),
           new Promise<never>((_resolve, reject) => {
             timer = setTimeout(
               () => reject(new Error("deadline")),
@@ -528,6 +541,49 @@ export function installation(
       } catch {
         return [{ state: "failed" }];
       }
+    },
+    async eventArrivals() {
+      const config = loaded;
+      if (config === null) return [];
+      const forgeIds = [
+        ...new Set(
+          servedRepos(config).flatMap((repo) => {
+            const repoConfig = config.repos[repo];
+            if (repoConfig === undefined) return [];
+            const forge = config.forges[repoConfig.forge];
+            return forge?.kind === "github" && forge.auth.type === "app" && forge.webhook.enabled
+              ? [repoConfig.forge]
+              : [];
+          }),
+        ),
+      ];
+      if (forgeIds.length === 0) return [];
+      try {
+        const base = await open();
+        const store = new PgEventArrivalStore(base);
+        return await Promise.all(
+          forgeIds.map(async (forgeId) => {
+            const record = await store.get(forgeId);
+            if (record === null) return { state: "missing" as const, forgeId };
+            return {
+              state: record.state === "unread" ? ("unread" as const) : ("record" as const),
+              forgeId,
+              lookedAtAgeMs: context.clock.now().getTime() - record.lookedAt.getTime(),
+              result: record.state === "unread" ? ("ok" as const) : record.state,
+              failed: record.failed,
+              lost: record.lost,
+              newestGoodAt: record.newestGoodAt,
+            };
+          }),
+        );
+      } catch {
+        return forgeIds.map((forgeId) => ({ state: "unread" as const, forgeId }));
+      }
+    },
+    clockSkew() {
+      return Promise.resolve(
+        [...clockDifferences].map(([forgeId, differenceMs]) => ({ forgeId, differenceMs })),
+      );
     },
     async secrets() {
       if (loaded === null) return [];

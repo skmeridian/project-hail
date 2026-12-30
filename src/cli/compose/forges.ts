@@ -31,6 +31,7 @@ import type {
   CodeHost,
   ForgeRegistry,
   HttpRequest,
+  HttpTransport,
   RepoRef,
   TokenProvider,
 } from "../../forge/types.js";
@@ -49,6 +50,7 @@ export interface ForgeDeps {
   readonly log: Logger;
   /** What other processes were refused. Omitted: this process is alone. */
   readonly pauses?: SharedPauses;
+  readonly onDateHeader?: (value: string | undefined) => void;
 }
 
 /** The settings of a repository, or undefined when it is not listed for the forge it lives on. */
@@ -96,6 +98,7 @@ interface GitHubTokenSet {
    */
   readonly fetch?: TokenProvider;
   readonly push: TokenProvider;
+  readonly appTransport?: HttpTransport;
   /** For Hail's own check. Present only for an App: nobody else can create a check run. */
   readonly checks?: { readonly tokens: TokenProvider; readonly appId: () => Promise<number> };
   /** For starting a failed CI run again. Present only where the operator allowed it. */
@@ -149,6 +152,7 @@ async function githubTokens(
       clock: deps.clock,
       apiBaseUrl: apiUrl,
       log: deps.log,
+      ...(deps.onDateHeader === undefined ? {} : { onDateHeader: deps.onDateHeader }),
       operatorTokenSetting: `forges.${forgeId}.operator_token`,
       ...operatorToken,
     });
@@ -159,6 +163,7 @@ async function githubTokens(
       fetch: tokens.forUse("git-fetch"),
       push: tokens.forUse("git-push"),
       checks: { tokens: tokens.forUse("checks"), appId: () => tokens.appId() },
+      appTransport: tokens.appTransport(),
       ...(forge.allow_ci_reruns ? { rerun: tokens.forUse("ci-rerun") } : {}),
       mayWriteContents: (repo) => tokens.mayWriteContents(repo),
     };
@@ -267,6 +272,7 @@ async function githubHost(
             appId: tokens.checks.appId,
           },
         }),
+    ...(tokens.appTransport === undefined ? {} : { appTransport: tokens.appTransport }),
     ...(tokens.rerun === undefined ? {} : { ciRerunTransport: transport(tokens.rerun) }),
     ...(tokens.mayWriteContents === undefined ? {} : { mayWriteContents: tokens.mayWriteContents }),
     // A forge that is only polled takes no deliveries: nobody knows this secret, so none can verify.
@@ -391,6 +397,7 @@ export async function shownAccess(
     clock: deps.clock,
     tokens: tokens.write,
     defaultHeaders: githubApiHeaders(),
+    ...(deps.onDateHeader === undefined ? {} : { onDateHeader: deps.onDateHeader }),
   });
   try {
     const answer = await transport.request({ method: "GET", path: repoPath(repo), repo });

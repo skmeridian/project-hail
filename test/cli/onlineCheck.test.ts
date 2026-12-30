@@ -257,6 +257,30 @@ describe("what the code host says about a trial", () => {
     assert.equal(await about(false, { queueOnLast: true }), false);
   });
 
+  it("reports a rule for signed commits where Hail would push, not one for the default branch", async () => {
+    const terms = {
+      ...{ approvals: 0, extraForBotAuthor: false, codeOwners: false, methods: null },
+      ...{ queue: false, signed: true },
+    };
+    const source = { rules: [], terms, mayBypass: false, confirmable: true };
+    const rules = { checks: [], unread: null, leftToHost: [source] };
+    const about = async (branch: string, enabled: boolean) => {
+      const host = goodHost();
+      host.setRequiredChecks(REPO, branch, rules);
+      const { problems } = await ask(host, {
+        repo: {
+          build: { enabled },
+          fix: { enabled },
+          sync: { policy: enabled ? "merge-base" : "never" },
+        },
+      });
+      return /asks for signed commits/u.test(texts(problems));
+    };
+    assert.equal(await about("hail/issue-1", true), true);
+    assert.equal(await about("main", true), false);
+    assert.equal(await about("hail/issue-1", false), false);
+  });
+
   it("says that a credential which may only read cannot know whether it may push", async () => {
     const host = goodHost();
     const pushUnknown = { checks: [], unread: null, pushUnknown: true } as const;

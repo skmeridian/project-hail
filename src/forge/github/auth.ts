@@ -210,6 +210,8 @@ export interface GitHubAppTokensOptions {
   /** A transport that authenticates as the app (its token provider is an {@link AppJwtProvider}). */
   readonly app: HttpTransport;
   readonly clock: Clock;
+  /** Diagnostic hook for the Date header on an existing App-authenticated request. */
+  readonly onDateHeader?: (value: string | undefined) => void;
   /**
    * Supplies the operator's personal access token, read when needed (so a
    * rotated value is picked up) or undefined when none is configured.
@@ -271,6 +273,11 @@ export class GitHubAppTokens implements TokenProvider {
   private app: Promise<number> | undefined;
 
   constructor(private readonly options: GitHubAppTokensOptions) {}
+
+  /** Transport for endpoints authenticated by the App JWT itself. */
+  appTransport(): HttpTransport {
+    return this.options.app;
+  }
 
   /**
    * The App's numeric id, asked of GitHub once: the configured issuer may be
@@ -534,7 +541,7 @@ export function createGitHubAppTokens(
     readonly userAgent?: string;
   },
 ): GitHubAppTokens {
-  const { fetch, issuer, privateKey, apiBaseUrl, userAgent, ...rest } = options;
+  const { fetch, issuer, privateKey, apiBaseUrl, userAgent, onDateHeader, ...rest } = options;
   const app = new FetchTransport({
     baseUrl: apiBaseUrl ?? GITHUB_API_BASE_URL,
     fetch,
@@ -542,6 +549,7 @@ export function createGitHubAppTokens(
     tokens: new AppJwtProvider({ issuer, privateKey, clock: rest.clock }),
     defaultHeaders: githubApiHeaders(userAgent),
     signsIn: true,
+    ...(onDateHeader === undefined ? {} : { onDateHeader }),
   });
   return new GitHubAppTokens({ ...rest, app });
 }

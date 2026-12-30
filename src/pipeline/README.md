@@ -10,6 +10,8 @@
 - Rules decide first. A model is called only for judgment (reviewing a diff, writing a fix, resolving a real conflict), and the call is skipped when a rule already decides.
 - A stop that needs a person posts exactly one notice; which stop kinds do is stated in [`AGENTS.md`](../../AGENTS.md) invariant 7.
 
+`eventArrivalTask.ts` asks GitHub every 15 minutes whether its events reached Hail.
+
 Status: the contracts are in `types.ts` (see [docs/architecture.md](../../docs/architecture.md)), and the decisions the handlers will make are implemented and tested as pure libraries: consent policies (`consent/`), trust by provenance and the outbound guard, notices, the result protocol (`protocol/`), verdict acceptance, check verdicts and reactions (`checks/`), the merge gate's predicates and their evaluation (`gate/`), merge preconditions, plan and executor (`merge/`), polling ingest (`poll/`), budgets, step budgets and the exhaustion policy, rule-based skipping of model calls, host-computed size limits, the no-progress detector and the loop governor `decideLoop` (`limits/`), context budgeting and prompt rendering. A read-only decision before a fix (`protocol/decision.ts`, `handlers/decidePrompt.ts`, `handlers/decideFirst.ts`) runs from the fixer when `fix.decide_first` is on. The planner and the builder of issues are described below. In the tree as handlers: the router, the command handler, the notice handler, internal review, the fixer, external review, the merge gate with its executor and the look for lost work (see Handlers below). Not in the tree yet: conflict resolution. Nothing here runs until composition code builds the handlers' dependencies.
 
 ## Issue to pull request

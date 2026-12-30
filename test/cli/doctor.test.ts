@@ -18,6 +18,8 @@ import {
   judgeDatabase,
   judgeDisk,
   judgeEvents,
+  judgeEventArrivals,
+  judgeClockSkew,
   judgeForges,
   judgeJanitor,
   judgeMemory,
@@ -64,6 +66,8 @@ function ports(over: Partial<DoctorPorts> = {}): DoctorPorts {
     forges: ready([{ kind: "none" }]),
     agents: ready([{ kind: "none" }]),
     events: ready([{ state: "no-repo" }]),
+    eventArrivals: ready([]),
+    clockSkew: ready([]),
     secrets: ready([{ state: "none" }]),
     janitor: ready({ state: "seen", recent: true }),
     notices: ready({ state: "count", open: 0 }),
@@ -282,6 +286,139 @@ describe("doctor judgements", () => {
       checks.some((check) => check.id === "events"),
       false,
     );
+  });
+
+  it("judges event arrival per host without repository or secret text", () => {
+    const checks = judgeEventArrivals(
+      [
+        {
+          state: "record",
+          forgeId: "github",
+          lookedAtAgeMs: 1000,
+          result: "ok",
+          failed: 0,
+          lost: 0,
+          newestGoodAt: new Date("2026-12-29T12:00:00Z"),
+        },
+        {
+          state: "record",
+          forgeId: "other",
+          lookedAtAgeMs: 1000,
+          result: "quiet",
+          failed: 0,
+          lost: 0,
+          newestGoodAt: null,
+        },
+        {
+          state: "record",
+          forgeId: "forge-secret",
+          lookedAtAgeMs: 1000,
+          result: "failing",
+          failed: 3,
+          lost: 0,
+          newestGoodAt: null,
+        },
+        {
+          state: "record",
+          forgeId: "github",
+          lookedAtAgeMs: 1000,
+          result: "lost",
+          failed: 0,
+          lost: 2,
+          newestGoodAt: null,
+        },
+        { state: "unread", forgeId: "github" },
+        { state: "missing", forgeId: "github" },
+        {
+          state: "record",
+          forgeId: "github",
+          lookedAtAgeMs: 3_600_001,
+          result: "ok",
+          failed: 0,
+          lost: 0,
+          newestGoodAt: null,
+        },
+      ],
+      true,
+    );
+    assert.deepEqual(
+      checks.map((check) => check.level),
+      ["ok", "ok", "problem", "problem", "warning", "warning", "warning"],
+    );
+    assert.match(checks[0]?.detail ?? "", /2026-12-29T12:00:00/u);
+    assert.match(checks[1]?.detail ?? "", /no event in the last two hours/u);
+    assert.doesNotMatch(formatDoctor(checks, false), /octo-org|widgets|secret-value/u);
+    assert.equal(doctorExit(checks), 1);
+    assert.equal(judgeEventArrivals([{ state: "missing", forgeId: "github" }], false).length, 0);
+    assert.equal(
+      doctorExit(judgeEventArrivals([{ state: "unread", forgeId: "github" }], false)),
+      0,
+    );
+  });
+
+  it("asks whether events arrive in a quick run too, for the watcher", async () => {
+    const lost = { result: "lost", failed: 0, lost: 2, newestGoodAt: null } as const;
+    const facts = { state: "record", forgeId: "github", lookedAtAgeMs: 1000, ...lost } as const;
+    for (const quick of [true, false]) {
+      const checks = await gatherDoctor(ports({ eventArrivals: ready([facts]) }), { quick });
+      assert.equal(checks.find(({ id }) => id === "arrival")?.level, "problem");
+    }
+  });
+
+  it("reports clock skew in both directions, with strict 60 second and five minute limits", () => {
+    const checks = judgeClockSkew([
+      { forgeId: "a", differenceMs: 60_000 },
+      { forgeId: "b", differenceMs: 60_001 },
+      { forgeId: "c", differenceMs: -300_000 },
+      { forgeId: "d", differenceMs: 300_001 },
+    ]);
+    assert.deepEqual(
+      checks.map((check) => check.level),
+      ["warning", "warning", "problem"],
+    );
+    assert.match(checks[0]?.detail ?? "", /ahead/u);
+    assert.match(checks[1]?.detail ?? "", /behind/u);
+    assert.match(checks[0]?.detail ?? "", /timedatectl/u);
+    assert.doesNotMatch(formatDoctor(checks, false), /octo-org|widgets|secret-value/u);
+    assert.equal(doctorExit(checks), 1);
+  });
+
+  it("keeps the JSON check keys stable for event and clock lines", () => {
+    const json = JSON.parse(
+      formatDoctor(
+        [
+          ...judgeEventArrivals(
+            [
+              {
+                state: "record",
+                forgeId: "github",
+                lookedAtAgeMs: 0,
+                result: "quiet",
+                failed: 0,
+                lost: 0,
+                newestGoodAt: null,
+              },
+            ],
+            true,
+          ),
+          ...judgeClockSkew([{ forgeId: "github", differenceMs: 61_000 }]),
+        ],
+        true,
+      ),
+    ) as {
+      checks: {
+        id: string;
+        level: string;
+        detail: string;
+        about: { kind: string; value: string }[];
+      }[];
+    };
+    assert.deepEqual(
+      json.checks.map((check) => check.id),
+      ["arrival", "clock"],
+    );
+    assert.deepEqual(Object.keys(json.checks[0] ?? {}).sort(), ["about", "detail", "id", "level"]);
+    assert.deepEqual(json.checks[0]?.about, [{ kind: "forge", value: "github" }]);
   });
 
   it("checks the newest configured backup in quick runs and warns only in full runs when unset", async () => {
@@ -587,7 +724,11 @@ describe("hail doctor", () => {
       .trim()
       .split("\n")
       .map((line) => /^\S+\s+(\S+)/u.exec(line)?.[1]);
-    assert.deepEqual(ids, [...QUICK_IDS]);
+    // This configuration has an App with webhooks.
+    assert.deepEqual(
+      ids,
+      QUICK_IDS.flatMap((id) => (id === "memory" ? [id, "arrival"] : [id])),
+    );
     assert.ok(code === EXIT_OK || code === EXIT_FAILURE);
   });
 });

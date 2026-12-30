@@ -3,6 +3,7 @@ import type { ConfigIssue } from "../../config/errors.js";
 import type { ConfigEnv, ConfigFiles } from "../../config/load.js";
 import { accountOf } from "../../config/types.js";
 import type { AccountEntry, HailConfig, RepoConfig } from "../../config/types.js";
+import { buildBranchName } from "../../core/buildOpen.js";
 import type { Clock, Logger } from "../../core/types.js";
 import type { FetchFn } from "../../forge/transport.js";
 import { isHostError, isListedBot } from "../../forge/types.js";
@@ -169,6 +170,31 @@ async function ruleFindings(asked: Asked, branch: string): Promise<void> {
     });
   } catch (error) {
     const message = `the rules of the default branch could not be asked for (${why(error)})`;
+    found.warnings.push({ path, message });
+  }
+}
+
+/**
+ * Whether a rule asks for signed commits where Hail pushes: its commits are
+ * not signed, so the code host would refuse each push. Asked for the name of
+ * a branch as Hail gives one; the code host answers without there being one.
+ */
+async function signedPushFindings({ settings, repo, host, found }: Asked): Promise<void> {
+  const pushes =
+    settings.build.enabled ||
+    (settings.fix.enabled && settings.roles.fix !== undefined) ||
+    settings.sync.policy === "merge-base";
+  if (!pushes || host.checks.requiredFor === undefined) return;
+  const path = formatPath(["repos", settings.slug]);
+  try {
+    const { leftToHost = [] } = await host.checks.requiredFor(repo, buildBranchName(1));
+    if (!leftToHost.some(({ terms }) => terms?.signed === true)) return;
+    const message =
+      'a rule of the repository asks for signed commits on branches such as "hail/issue-1". Hail does not sign its ' +
+      "commits, so the code host would refuse what it pushes. Let the rule cover the default branch only";
+    found.problems.push({ path, message });
+  } catch (error) {
+    const message = `could not ask whether pushed commits have to be signed (${why(error)})`;
     found.warnings.push({ path, message });
   }
 }
@@ -404,6 +430,7 @@ export async function trialFindings(
     }
     await cloneFindings(asked, probe);
     await ruleFindings(asked, branch);
+    await signedPushFindings(asked);
     await queueOnlyFindings(asked, branch);
     await labelFindings(asked);
     await instructionFindings(asked, branch);

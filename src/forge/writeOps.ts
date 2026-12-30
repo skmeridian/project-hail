@@ -110,7 +110,7 @@ export const FORGE_METHOD_ACCESS = {
     pushCredentials: "write",
     rateBudget: "read",
   },
-  webhooks: { verify: "read", parse: "read" },
+  webhooks: { verify: "read", parse: "read", recentDeliveries: "read" },
   labels: { list: "read", add: "write", remove: "write", ensure: "write", find: "read" },
   issues: { get: "read", list: "read", create: "write", update: "write" },
   branchSync: { updateFromBase: "write" },

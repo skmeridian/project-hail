@@ -45,6 +45,8 @@ import {
 } from "../../pipeline/buildLookTask.js";
 import { createReconcileTask } from "../../pipeline/reconcileTask.js";
 import { lookNow } from "../../pipeline/handlers/mergeTurn.js";
+import { createEventArrivalTask, EVENT_ARRIVAL_EVERY_MS } from "../../pipeline/eventArrivalTask.js";
+import { PgEventArrivalStore } from "../../core/eventArrivalStore.js";
 import { createHoldReminderTask, dueReminders } from "../../pipeline/holdReminderTask.js";
 import { createStateStores } from "../../pipeline/stores/index.js";
 import { parseDuration } from "../../util/duration.js";
@@ -417,12 +419,39 @@ export async function runScheduled(
     ...holdReminderTasksOf(config, base),
     ...clearLookTasksOf(config, base),
     ...buildLookTasksOf(config, base),
+    ...eventArrivalTasksOf(config, base),
     ...issuePollTasksOf(config, base).map(({ task }) => task),
     retentionTaskOf(config, base),
   ]);
 }
 
 const HOUR_MS = 60 * 60_000;
+
+/** Of the code hosts that send events and tell what became of them: today GitHub with an App. */
+export function eventArrivalTasksOf(config: HailConfig, { forges, db, log }: TaskBase): TickTask[] {
+  const sources = Object.entries(config.forges)
+    .filter(
+      ([forgeId, forge]) =>
+        forge.webhook.enabled && forges.get(forgeId).webhooks.recentDeliveries !== undefined,
+    )
+    .map(([forgeId]) => ({ forgeId, source: forges.get(forgeId).webhooks }));
+  if (sources.length === 0) return [];
+  return [
+    createEventArrivalTask({
+      forges: sources,
+      known: async (forgeId, guids) => {
+        if (guids.length === 0) return new Set<string>();
+        const { rows } = await db.query<{ delivery_guid: string }>(
+          `SELECT delivery_guid FROM delivery WHERE forge_id = $1 AND delivery_guid = ANY($2::text[])`,
+          [forgeId, guids],
+        );
+        return new Set(rows.map(({ delivery_guid }) => delivery_guid));
+      },
+      store: new PgEventArrivalStore(db),
+      log,
+    }),
+  ];
+}
 
 /**
  * The scheduled work a worker does by itself, with how often it is due. The
@@ -444,6 +473,7 @@ export function dueTasksOf(
     ...holdReminderTasksOf(config, base).map((task) => ({ task, everyMs: HOUR_MS })),
     ...clearLookTasksOf(config, base).map((task) => ({ task, everyMs: CLEAR_LOOK_EVERY_MS })),
     ...buildLookTasksOf(config, base).map((task) => ({ task, everyMs: BUILD_LOOK_EVERY_MS })),
+    ...eventArrivalTasksOf(config, base).map((task) => ({ task, everyMs: EVENT_ARRIVAL_EVERY_MS })),
     ...issuePollTasksOf(config, base),
     { task: retentionTaskOf(config, base), everyMs: HOUR_MS },
   ];

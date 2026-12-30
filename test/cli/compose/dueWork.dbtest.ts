@@ -14,6 +14,7 @@ import { minimal } from "../../config/fixtures.js";
 import { openTestDb } from "../../core/support/testDb.js";
 import type { TestDb } from "../../core/support/testDb.js";
 import { FakeClock } from "../../fakes/clock.js";
+import { FakeCodeHost } from "../../fakes/fakeCodeHost.js";
 import { MemoryLogger } from "../../fakes/logger.js";
 import { age, exists, useTempRoot, writeFile } from "../../util/fsRemove.support.js";
 
@@ -63,7 +64,7 @@ describe("the disk of a worker's own host, against Postgres and real directories
     const log = new MemoryLogger();
     const end = workerDueWork({
       ...{ config, db: scratch.db, clock, log, mode: "loop", host: "host-a" },
-      forges: { defaultForgeId: "main", get: () => assert.fail("no forge"), ids: () => [] },
+      forges: { defaultForgeId: "main", get: () => new FakeCodeHost(), ids: () => [] },
       capabilities: new Set<JobNeed>(["workspace"]),
       ...over,
     });

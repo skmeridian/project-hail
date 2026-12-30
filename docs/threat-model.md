@@ -43,6 +43,7 @@ Anyone can send a request to a webhook endpoint.
 - Deliveries are deduplicated by their delivery identifier.
 - A replayed genuine delivery is harmless because every side effect is idempotent and every decision re-reads current state from the code host.
 - Webhook payloads are hints about what to look at. Consent and other facts that gate an action are read fresh, never taken from the payload.
+- The record of a delivery holds its kind, its number and its repository, not its content. The job made from it keeps the few fields that the worker needs, as long as jobs are kept.
 
 ### Prompt injection through pull request content
 

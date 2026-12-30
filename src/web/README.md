@@ -11,7 +11,9 @@
 | `healthPage.ts`      | `healthPage`: the plain account of worker and shared health facts             |
 | `statusText.ts`      | `statusText`: the same as plain text for an AI, at most 32 KiB, no commands   |
 | `copyPage.ts`        | The page that shows this text for copying                                     |
-| `mcp.ts`             | One question of a chat app in, one answer out; read-only, has no route yet    |
+| `mcp.ts`             | One question of a chat app in, one answer out; it only reads                  |
+| `appSignin.ts`       | The rules of the sign-in for chat apps: register, consent, code, tokens       |
+| `appRoutes.ts`       | The addresses that chat apps use, on top of the two above                     |
 | `pageParts.ts`       | The words and rows that status, health and item pages share                   |
 | `statusPageStyle.ts` | The style, and the `Content-Security-Policy` that allows it and nothing else  |
 | `wire.ts`            | Strict envelope encoding, size fitting and field-by-field parsing             |
