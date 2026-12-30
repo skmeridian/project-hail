@@ -5,6 +5,7 @@ import type { AnyPredicate } from "../../pipeline/gate/evaluate.js";
 import type { Notice, Readable } from "../../pipeline/types.js";
 import {
   applyNoticeTemplates,
+  buildProofPredicate,
   riskyChangePredicate,
   ruleAdvisories,
   ruleNoticePolicy,
@@ -12,10 +13,10 @@ import {
   toRulePredicates,
 } from "../../policy/index.js";
 import type { RuleCommit, RulesConfig, RuleWaiver } from "../../policy/index.js";
-import { RISKY_WORDING, riskyHits } from "./riskyHits.js";
+import { PROOF_WORDING, RISKY_WORDING, riskyHits } from "./riskyHits.js";
 
 /** No waive command in the wording: this build has none. */
-const WORDING = [ruleNoticePolicy(), RISKY_WORDING];
+const WORDING = [ruleNoticePolicy(), RISKY_WORDING, PROOF_WORDING];
 
 /**
  * The rules this build evaluates for a repository. Pure.
@@ -77,6 +78,7 @@ export function gateRules(
       ...(watchesRisk(repo)
         ? [riskyChangePredicate(riskyHits(repo.security, facts), bots, facts.head)]
         : []),
+      buildProofPredicate(bots),
     ],
     // Fixed wording only: a finding can quote a file name.
     advisories: (snapshot) =>

@@ -102,9 +102,12 @@ describe("gateRules", () => {
     assert.equal(of(unreadable("unreadable", "truncated")).length, 1);
   });
 
-  it("adds nothing for a repository without rules", () => {
+  it("adds only the condition on Hail's own builds for a repository without rules", () => {
     const { required, advisories } = rulesOf({});
-    assert.deepEqual(required, []);
+    assert.deepEqual(
+      required.map(({ id }) => id),
+      ["build-proof"],
+    );
     assert.deepEqual(advisories(snapshot()), []);
   });
 

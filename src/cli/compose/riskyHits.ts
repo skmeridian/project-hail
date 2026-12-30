@@ -89,3 +89,10 @@ export const RISKY_WORDING: LoadedPolicy = {
     },
   },
 };
+
+/** The same for a build that nobody approved in time. */
+export const PROOF_WORDING: LoadedPolicy = {
+  name: "build-proof",
+  source: "built-in",
+  definition: { name: "build-proof", noticeTemplates: { "build-unproven-expired": APPROVE } },
+};

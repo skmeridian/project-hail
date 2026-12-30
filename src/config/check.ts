@@ -11,6 +11,7 @@ import { geminiSettingsNotes } from "./checks/geminiSettings.js";
 import { unreadHostRuleNotes } from "./checks/hostRules.js";
 import { repoOffNotes } from "./checks/repoOff.js";
 import { mergeMessageWarnings } from "./checks/mergeMessage.js";
+import { queueOnlyWarnings } from "./checks/queueOnly.js";
 import { noEffectWarnings } from "./checks/noEffect.js";
 import { noPassWarnings } from "./checks/noPass.js";
 import { readTokenNotes } from "./checks/readToken.js";
@@ -339,6 +340,7 @@ export function checkConfig(
     ...claimTestWarnings(config),
     ...noEffectWarnings(config),
     ...mergeMessageWarnings(config),
+    ...queueOnlyWarnings(config),
     ...shortTurnWarnings(config),
   ];
   for (const repo of Object.values(repos)) {

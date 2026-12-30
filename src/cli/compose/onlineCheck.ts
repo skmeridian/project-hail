@@ -83,6 +83,40 @@ async function cloneFindings(asked: Asked, probe: CloneProbe): Promise<void> {
   }
 }
 
+/**
+ * Whether each check of `checks.queue_only` really ran in the queue. What a
+ * queue built becomes the newest commit of the branch with its results, so
+ * one of them that has no success there is worth a look.
+ */
+async function queueOnlyFindings(asked: Asked, branch: string): Promise<void> {
+  const { settings, repo, host, found } = asked;
+  const names = settings.checks.queue_only;
+  if (names.length === 0) return;
+  const path = formatPath(["repos", settings.slug, "checks", "queue_only"]);
+  const warn = (message: string): void => void found.warnings.push({ path, message });
+  try {
+    if ((await host.mergeQueue?.enabledFor(repo, branch)) !== true) {
+      warn("has no effect: the default branch uses no merge queue that Hail can see");
+      return;
+    }
+    const tip = await host.repo.branchHead(repo, branch);
+    const runs = tip === null ? [] : await host.checks.atCommit(repo, tip);
+    const passed = new Set(
+      runs.filter(({ conclusion }) => conclusion === "success").map(({ name }) => name),
+    );
+    names.forEach((name, index) => {
+      if (passed.has(name)) return;
+      found.warnings.push({
+        path: formatPath(["repos", settings.slug, "checks", "queue_only", index]),
+        message:
+          "did not succeed on the newest commit of the default branch. If the merge queue does not run this check, it proves nothing, and it has to be taken out of the list",
+      });
+    });
+  } catch (error) {
+    warn(`could not be compared with what the merge queue ran (${why(error)})`);
+  }
+}
+
 /** What the rules of the default branch mean for a merge by Hail, whatever the pull request. */
 async function ruleFindings(asked: Asked, branch: string): Promise<void> {
   const { settings, repo, host, found } = asked;
@@ -370,6 +404,7 @@ export async function trialFindings(
     }
     await cloneFindings(asked, probe);
     await ruleFindings(asked, branch);
+    await queueOnlyFindings(asked, branch);
     await labelFindings(asked);
     await instructionFindings(asked, branch);
     await accountFindings(asked, ask);

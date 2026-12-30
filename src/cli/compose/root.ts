@@ -5,6 +5,7 @@ import { issueLines } from "../../config/errors.js";
 import type { ConfigOrigin } from "../../config/load.js";
 import type { HailConfig } from "../../config/types.js";
 import type { Db, Queryable, SqlParam } from "../../core/db.js";
+import { createPgBuildItemStore } from "../../core/buildItemsPg.js";
 import { PgEffectLedger } from "../../core/effects.js";
 import { createHandlerRegistry } from "../../core/handlers.js";
 import { PgHoldStore } from "../../core/holds.js";
@@ -376,6 +377,7 @@ export async function composeWorker(
       limitGrants: state.limitGrants,
       commandConsent: state.commandConsent,
       shadowDecisions: state.shadowDecisions,
+      builds: createPgBuildItemStore(db),
     },
     ownership,
     identities: { leaseKeyOf },

@@ -136,6 +136,22 @@ Every block has a stable reason code and says what a person can do. The notice i
 | `checks-unreadable`        | The checks could not be read before the deadline.                                 |
 | `checks-head-mismatch`     | The verdict and the waiting period are for different commits.                     |
 
+## What the checks prove about a build
+
+Before Hail opens a pull request for an issue, it runs the repository's own commands on the change. Three things can stay open then, and the merge waits until they are settled:
+
+| What is open                                         | What settles it                  |
+| ---------------------------------------------------- | -------------------------------- |
+| A check failed, and it fails without the change too  | The required checks, or a person |
+| Tests failed that fail without the change too        | The required checks, or a person |
+| No test could be shown that fails without the change | A person                         |
+
+The required checks settle it when at least one is required, every one of them succeeded on the current head, and that head contains the newest commit of its base or the base branch uses a merge queue. A skipped or neutral check proves nothing here, also when `checks.skipped_passes` lets it pass as green. The one exception is a check that you name in `checks.queue_only` because it runs only in the queue; it counts when the base branch uses one.
+
+A person settles it by approving the current head on the code host. It has to be somebody who may approve merges. Hail asks for this with one comment, and only when nothing else is missing. The approval counts for that commit only.
+
+If the branch often lacks the newest commit of its base and you use no merge queue, `merge.require_up_to_date` lets Hail bring it in, so that nobody has to be asked.
+
 ## A result with another version of the workflow file
 
 A pull request can change a workflow and with it its own checks. A result counts only when the branch holds the same version of that file as the default branch has now. For a pull request into a branch listed in `merge.base_branches` it is that base branch instead; see [GitHub](forges/github.md#check-identity). Otherwise the check looks green on the pull request and still counts for nothing. No waiting changes that, so the gate does not wait: it refuses at once, also while other checks run, and says which file it is. A passing check of the same name from another workflow does not stand in for it.
@@ -250,6 +266,7 @@ These are the keys the logic expects. [configuration.md](configuration.md) is th
 | `checks.ignore`                    | Names or globs removed from the configured required set.           |
 | `checks.allow_no_checks`           | Whether an empty required set is green. Keep it `false`.           |
 | `checks.skipped_passes`            | Whether `skipped` counts as passed.                                |
+| `checks.queue_only`                | Required checks that run only in the merge queue.                  |
 | `checks.neutral_passes`            | Whether `neutral` counts as passed.                                |
 | `checks.deadline`                  | How long a head may wait for its checks.                           |
 | `checks.stuck_after`               | How long one check may stay unfinished.                            |

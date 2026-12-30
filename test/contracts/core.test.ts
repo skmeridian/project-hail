@@ -52,6 +52,7 @@ describe("core contracts", () => {
     assert.equal(JOB_KINDS.length, 25);
     assert.equal(new Set(JOB_KINDS).size, JOB_KINDS.length);
     assert.deepEqual([...LONG_KINDS].sort(), [
+      "run.build-look",
       "run.external-agent",
       "run.fixer",
       "run.internal-review",

@@ -104,6 +104,13 @@ export const checks = z
     allow_no_checks: z.boolean().default(false),
     /** Count a required check that was skipped as green. Off by default: skipped is not success. */
     skipped_passes: z.boolean().default(false),
+    /**
+     * Required checks, by exact name, that run only in the merge queue and are
+     * skipped on a pull request. With a queue, a skipped one still lets the
+     * checks prove a pull request that Hail built. It does not make it green:
+     * that is `skipped_passes`.
+     */
+    queue_only: z.array(z.string().min(1).max(200)).max(50).default([]),
     /** How long a thread waits for pending checks before it stops with one notice. */
     wait_timeout: duration.default("1h"),
     rerun,

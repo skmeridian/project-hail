@@ -140,7 +140,7 @@ describe("the description of a pull request that Hail opens", () => {
   it("keeps what a person decides apart from what the checks prove, and cuts long lists", () => {
     const holds = [
       { kind: "red-base", text: "x" },
-      { kind: "not-proven", text: "x" },
+      { kind: "not-proven", text: "No test shows it." },
       { kind: "concern", text: "It changes the price." },
     ];
     const made = body({
@@ -151,7 +151,10 @@ describe("the description of a pull request that Hail opens", () => {
       made,
       /checks have to prove this before the merge:\n- The checks fail on the base/u,
     );
-    assert.match(made, /A person has to decide before the merge:\n- It changes the price\./u);
+    assert.match(
+      made,
+      /A person has to decide before the merge:\n- No test shows it\.\n- It changes the price\./u,
+    );
     assert.match(made, /- Item 19\n- and 10 more/u);
   });
 });

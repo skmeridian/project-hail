@@ -517,6 +517,11 @@ const MAINTAINER: Readonly<Record<string, string>> = {
   "risky-change-approver-unread":
     "Whether somebody who approved this risky change may approve it could not be read.",
   "risky-change-unapproved": "A risky change needs the approval of a person.",
+  "build-unproven":
+    "Something about this build is not proven, so a person has to approve this commit.",
+  "build-proof-unread": "Hail could not read what the build still has to prove. It looks again.",
+  "build-proof-approver-unread":
+    "Hail could not read whether an account may approve what the build has not proven.",
   "rule-dependency-added-needs-approval":
     "A dependency changed. Somebody other than the author who may approve merges has to approve this commit.",
   "rule-human-approvals":
@@ -642,7 +647,14 @@ export const CONDITIONS: readonly string[] = [
   ],
   ...["gate", "hold", "host-rules", "human-review", "kill-switch", "lost-base-changes"],
   ...["mergeable", "open"],
-  ...["pending-instruction", "pull-request", "queue", "review-policy", "risky-change-approved"],
+  ...[
+    "build-proof",
+    "pending-instruction",
+    "pull-request",
+    "queue",
+    "review-policy",
+    "risky-change-approved",
+  ],
   ...["risky-changes-approved", "rule-branch-naming", "rule-changelog-fragment-required"],
   ...["rule-commit-signoff", "rule-conventional-title", "rule-dependency-added-needs-approval"],
   ...["rule-description-not-empty", "rule-forbidden-paths", "rule-human-approvals"],

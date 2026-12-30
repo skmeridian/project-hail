@@ -72,6 +72,20 @@ function commandTime(config: HailConfig, repo: RepoConfig, kind: JobKind): numbe
       // The lockfiles are rebuilt once: by the merge, or after the agent.
       return total(repo.sync.lockfiles) + agentTime(config, settles) + checks;
     }
+    case "run.build-look": {
+      const { build, checks, roles } = repo;
+      if (!build.enabled) return 0;
+      const { setup, commands, claim_tests: tests, recheck_timeout: again } = checks;
+      const tried = commands.length > 0 ? 2 * parseDuration(again) : 0;
+      const claimed = tests.length === 0 ? 0 : 2 * (total(setup) + longest(tests));
+      const checked = total(setup) + total(commands) + tried + claimed;
+      // One job plans or builds. A build corrects itself in the same job.
+      const built = agentTime(config, roles.build ?? roles.fix) + checked;
+      return Math.max(
+        agentTime(config, roles.plan ?? roles.review),
+        total(setup) + (1 + build.corrections) * built,
+      );
+    }
     case "run.external-agent":
       // One job is one review by one of them.
       return Math.max(

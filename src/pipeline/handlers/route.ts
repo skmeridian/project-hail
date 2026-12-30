@@ -465,8 +465,7 @@ export const routeHandler: HandlerFactory = (deps) => async (ctx) => {
  * everything itself, and is harmless when it comes twice or late.
  */
 async function issueLooks(deps: HandlerDeps, { host, repo, pr }: Scope): Promise<NewJob[]> {
-  const { planning } = deps.agentStep;
-  const rows = (await planning?.items.byPullNumber(repo.forgeId, pr.number)) ?? [];
+  const rows = await deps.builds.byPullNumber(repo.forgeId, pr.number);
   if (rows.length === 0) return [];
   // The number exists in every repository, and a name can pass to another one.
   const repoId = await host.repo.stableId?.(repo);
