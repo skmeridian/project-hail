@@ -67,6 +67,30 @@ jobs:
       fail-fast: false
       matrix:
         node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Enable pnpm through corepack
+        run: npm install --global --force "corepack@${COREPACK_VERSION}" && corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+
+  test-db:
+    # In two parts, each with a database of its own: together they take too long for one job.
+    name: test-db (node ${{ matrix.node }}, part ${{ matrix.part }} of 2)
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+        part: [1, 2]
     services:
       postgres:
         # Pinned by digest; keep in step with docker-compose.yml.
@@ -95,8 +119,7 @@ jobs:
       - name: Enable pnpm through corepack
         run: npm install --global --force "corepack@${COREPACK_VERSION}" && corepack enable
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test
-      - run: pnpm test:db
+      - run: pnpm test:db --shard=${{ matrix.part }}/2
 
   test-windows:
     # Native Windows is a first-class host for the worker: unit tests must pass there.
@@ -260,7 +283,8 @@ jobs:
     # Reads job results only; it needs no token scope at all.
     permissions: {}
     if: always()
-    needs: [supply-chain, lint, test, test-windows, build, test-run-as, secret-scan, changelog]
+    needs:
+      [supply-chain, lint, test, test-db, test-windows, build, test-run-as, secret-scan, changelog]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
