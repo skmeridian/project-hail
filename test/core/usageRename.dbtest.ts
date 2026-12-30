@@ -36,7 +36,7 @@ const ledgerDb = (): TransactionalDb => ({
   transaction: (fn) =>
     testDb.db.transaction((tx) => fn(adapt((text, params) => tx.query(text, params)))),
 });
-const ledger = () => createUsageLedger(ledgerDb());
+const ledger = () => createUsageLedger(ledgerDb(), "main");
 
 const see = (repo: string, pr: number, repoId = "repo-42") =>
   new PgThreadStore(testDb.db, { fence: unfenced("rename tests without an owner") }).ensure(
@@ -83,7 +83,7 @@ const budgetOf = (limit: number) =>
       },
     ],
     ledger: ledger(),
-    exclusive: exclusiveLedger(ledgerDb(), { fence }),
+    exclusive: exclusiveLedger(ledgerDb(), { fence, defaultForgeId: "main" }),
     now: () => NOW,
     unpricedCostUsd: null,
   });
@@ -137,23 +137,26 @@ describe("usage of a renamed repository", () => {
   it("does not miss a reservation that is being made during the rename", async () => {
     await see(OLD, 7);
     let renamed: Promise<unknown> = Promise.resolve();
-    await exclusiveLedger(ledgerDb(), { fence })(`${OLD}#7`, async (locked) => {
-      await locked.reserve({
-        runId: "slow",
-        threadKey: `${OLD}#7`,
-        repo: OLD,
-        role: "fixer",
-        runner: "alpha",
-        model: null,
-        round: 1,
-        headSha: "aaa",
-        estimatedTokens: 5,
-        at: NOW,
-        expiresAt: new Date(NOW.getTime() + 3_600_000),
-      });
-      renamed = see(NEW, 7);
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    });
+    await exclusiveLedger(ledgerDb(), { fence, defaultForgeId: "main" })(
+      `${OLD}#7`,
+      async (locked) => {
+        await locked.reserve({
+          runId: "slow",
+          threadKey: `${OLD}#7`,
+          repo: OLD,
+          role: "fixer",
+          runner: "alpha",
+          model: null,
+          round: 1,
+          headSha: "aaa",
+          estimatedTokens: 5,
+          at: NOW,
+          expiresAt: new Date(NOW.getTime() + 3_600_000),
+        });
+        renamed = see(NEW, 7);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      },
+    );
     await renamed;
     assert.equal(await tokens({ threadKey: `${NEW}#7` }), 5);
   });

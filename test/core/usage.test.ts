@@ -118,4 +118,10 @@ describe("sumUsage and usageInUnit", () => {
     assert.equal(usageInUnit(totals, "rounds"), 3);
     assert.equal(usageInUnit(totals, "wall_clock"), 91);
   });
+
+  it("counts no round for an issue, as the ledger does", () => {
+    const issue = reservation("e", { threadKey: "issue:main@42#12" });
+    const totals = sumUsage([reservationEntry(issue)]);
+    assert.deepEqual([totals.agentRuns, totals.rounds], [1, 0]);
+  });
 });

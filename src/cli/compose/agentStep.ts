@@ -227,14 +227,14 @@ function fencedBudget(input: AgentStepInput, ttlMs: number): HailBudgetLedger {
   const { config, db, clock, log, fence } = input;
   return createBudgetLedger({
     rules: toBudgetRules(config),
-    ledger: createUsageLedger(db),
+    ledger: createUsageLedger(db, config.default_forge),
     exclusive: exclusiveLedger(
       {
         // The ledger only ever passes text, numbers, dates and null, which is what the driver accepts.
         query: (text, values) => db.query(text, values as readonly SqlParam[]),
         transaction: (fn) => db.transaction(fn),
       },
-      { fence },
+      { fence, defaultForgeId: config.default_forge },
     ),
     now: () => clock.now(),
     reservationTtlMs: ttlMs,

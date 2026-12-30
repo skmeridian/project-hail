@@ -375,6 +375,8 @@ Each entry of `limits`:
 
 `per_run` goes with scope `run` and the reverse; `per_pr` goes with scope `thread`; `rounds` are counted per pull request.
 
+A limit with scope `thread` holds for an issue as well, while Hail plans and builds it. When Hail opens the pull request, the runs that planned and built it count for that pull request too, since the opt-in and without their rounds. So a costly build leaves less for the reviews and fixes. Limits of a repository or a day count every run once.
+
 ## `exhaustion`
 
 What happens when something runs out. Each key holds an ordered list of actions; the first one that can apply is taken.

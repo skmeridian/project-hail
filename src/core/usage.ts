@@ -151,6 +151,9 @@ export interface UsageRollup extends UsageTotals {
  * - A run that reports no cost never settles at zero dollars: the row keeps
  *   the cost it held (see {@link settledCost}) and stays `estimated`, so a
  *   runner without prices cannot slip under a cost limit.
+ * - `totals` of a pull request that Hail built holds the runs that planned and
+ *   built it as well, though not as rounds. Every other report shows them under
+ *   the issue, so nothing is counted twice in a sum over all threads.
  * - A reservation counts as spend in `totals` (tokens and cost) until it is
  *   settled, and keeps counting after it expires: spend is never refunded on
  *   a guess.
@@ -293,7 +296,9 @@ export function sumUsage(entries: readonly LedgerEntry[]): UsageTotals {
     costUsd += entry.costUsd ?? 0;
     durationMs += entry.durationMs;
     estimated ||= entry.estimated;
-    if (entry.round !== null) rounds.add(`${entry.threadKey}\u0000${String(entry.round)}`);
+    // What a round of an issue is called is an attempt; only a pull request has rounds.
+    if (entry.round !== null && !entry.threadKey.startsWith("issue:"))
+      rounds.add(`${entry.threadKey}\u0000${String(entry.round)}`);
   }
   return {
     tokens: inputTokens + outputTokens,

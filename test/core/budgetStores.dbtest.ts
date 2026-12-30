@@ -35,6 +35,7 @@ const MIGRATIONS = [
   "111_breakers.sql",
   "112_artifacts.sql",
   "115_breaker_repo_id.sql",
+  "250_build_item.sql",
 ];
 const TABLES = "usage_ledger, breaker, breaker_audit, preserved_work";
 const schema = `hail_budget_test_${randomBytes(6).toString("hex")}`;
@@ -113,7 +114,7 @@ after(async () => {
   await pool.end();
 });
 
-usageLedgerContract("postgres", async () => createUsageLedger(await empty()));
+usageLedgerContract("postgres", async () => createUsageLedger(await empty(), "main"));
 breakerStoreContract("postgres", async () => {
   const empties = await empty();
   const { threadKey, repo, pr } = CONTRACT_THREAD;
@@ -128,8 +129,8 @@ budgetLedgerContract("postgres", async (clock) => {
   await empty();
   return createBudgetLedger({
     rules: CONTRACT_RULES,
-    ledger: createUsageLedger(db()),
-    exclusive: exclusiveLedger(transactional(), { fence }),
+    ledger: createUsageLedger(db(), "main"),
+    exclusive: exclusiveLedger(transactional(), { fence, defaultForgeId: "main" }),
     now: () => clock.now,
     reservationTtlMs: CONTRACT_TTL_MS,
     unpricedCostUsd: null,
@@ -138,7 +139,7 @@ budgetLedgerContract("postgres", async (clock) => {
 
 describe("budget store migrations and SQL details", () => {
   it("can be applied again without error or data loss", async () => {
-    const ledger = createUsageLedger(await empty());
+    const ledger = createUsageLedger(await empty(), "main");
     await ledger.reserve({
       runId: "r1",
       threadKey: "octo-org/widgets#7",
@@ -158,7 +159,7 @@ describe("budget store migrations and SQL details", () => {
 
   it("rolls back a reservation when its exclusive block fails", async () => {
     await empty();
-    const exclusive = exclusiveLedger(transactional(), { fence });
+    const exclusive = exclusiveLedger(transactional(), { fence, defaultForgeId: "main" });
     await assert.rejects(
       exclusive("octo-org/widgets#7", async (ledger) => {
         await ledger.reserve({
@@ -178,11 +179,11 @@ describe("budget store migrations and SQL details", () => {
       }),
       /boom/u,
     );
-    assert.equal(await createUsageLedger(db()).get("doomed"), null);
+    assert.equal(await createUsageLedger(db(), "main").get("doomed"), null);
   });
 
   it("stores token counts beyond 32 bits and fractional cost exactly", async () => {
-    const ledger = createUsageLedger(await empty());
+    const ledger = createUsageLedger(await empty(), "main");
     const reservation = {
       threadKey: "octo-org/widgets#7",
       repo: "octo-org/widgets",

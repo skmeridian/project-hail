@@ -125,8 +125,8 @@ function stores(fence: WriteFence) {
     usage: createBudgetLedger({
       rules: [],
       // Settling, releasing and expiring write outside the fence on purpose.
-      ledger: createUsageLedger(rowsOf(testDb.db)),
-      exclusive: exclusiveLedger(rowsOf(strict), { fence }),
+      ledger: createUsageLedger(rowsOf(testDb.db), "main"),
+      exclusive: exclusiveLedger(rowsOf(strict), { fence, defaultForgeId: "main" }),
       now: () => new Date(),
       unpricedCostUsd: null,
     }),
