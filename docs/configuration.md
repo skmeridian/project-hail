@@ -501,21 +501,21 @@ How long finished rows are kept in the database. All are durations.
 
 ## `jobs`
 
-| Key                      | Default | Meaning                                                                                                                                                                             |
-| ------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `concurrency`            | `2`     | Heavy jobs one worker runs at a time: agent runs, security scans and measuring a change.                                                                                            |
-| `max_heavy_jobs`         | `8`     | Heavy jobs all workers together run at a time, over all repositories. Adding a worker does not raise it.                                                                            |
-| `short_concurrency`      | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                                                                                                               |
-| `stuck_after`            | `1d`    | `hail doctor` reports a pull request or an issue that stands still this long although it waits for no person. `0` turns this off; otherwise `1h` to `14d`.                          |
-| `min_free_memory`        | `2GB`   | Memory that must be free before a worker that already runs a heavy job starts another. Short jobs are never held back. See [Memory](deployment.md#memory).                          |
-| `lease`                  | `5m`    | A claimed job with no heartbeat for this long is taken back. An agent run is ended as lost when its job and the run itself have both been silent for this long.                     |
-| `heartbeat`              | `30s`   | How often a worker renews its claim. Must be shorter than `lease`.                                                                                                                  |
-| `max_attempts`           | `6`     | Attempts for a temporary failure before the job fails with one notice.                                                                                                              |
-| `max_deferrals`          | `200`   | Re-queues that spend no attempt (rate limit, paused agents) before the job stops with one notice. Waiting for a used-up budget to reset is not counted.                             |
-| `backoff_base`           | `45s`   | The retry delay grows by this much per attempt.                                                                                                                                     |
-| `backoff_max`            | `5m`    | The longest retry delay.                                                                                                                                                            |
-| `notify_no_worker_after` | `30m`   | How long a step waits while no worker that can take it is running, before the pull request says so. See [A step that no worker starts](deployment.md#a-step-that-no-worker-starts). |
-| `notify_busy_after`      | `2h`    | The same while such workers run and none is free, or the sign-in of the agent is in use by other runs.                                                                              |
+| Key                      | Default | Meaning                                                                                                                                                                                          |
+| ------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `concurrency`            | `2`     | Heavy jobs one worker runs at a time: agent runs, security scans and measuring a change.                                                                                                         |
+| `max_heavy_jobs`         | `8`     | Heavy jobs all workers together run at a time, over all repositories. Adding a worker does not raise it.                                                                                         |
+| `short_concurrency`      | `4`     | Short jobs (routing, gate, merge, notices) one worker runs at a time.                                                                                                                            |
+| `stuck_after`            | `1d`    | `hail doctor` reports a pull request or an issue that stands still this long although it waits for no person. It looks at the 1,000 newest of each. `0` turns this off; otherwise `1h` to `14d`. |
+| `min_free_memory`        | `2GB`   | Memory that must be free before a worker that already runs a heavy job starts another. Short jobs are never held back. See [Memory](deployment.md#memory).                                       |
+| `lease`                  | `5m`    | A claimed job with no heartbeat for this long is taken back. An agent run is ended as lost when its job and the run itself have both been silent for this long.                                  |
+| `heartbeat`              | `30s`   | How often a worker renews its claim. Must be shorter than `lease`.                                                                                                                               |
+| `max_attempts`           | `6`     | Attempts for a temporary failure before the job fails with one notice.                                                                                                                           |
+| `max_deferrals`          | `200`   | Re-queues that spend no attempt (rate limit, paused agents) before the job stops with one notice. Waiting for a used-up budget to reset is not counted.                                          |
+| `backoff_base`           | `45s`   | The retry delay grows by this much per attempt.                                                                                                                                                  |
+| `backoff_max`            | `5m`    | The longest retry delay.                                                                                                                                                                         |
+| `notify_no_worker_after` | `30m`   | How long a step waits while no worker that can take it is running, before the pull request says so. See [A step that no worker starts](deployment.md#a-step-that-no-worker-starts).              |
+| `notify_busy_after`      | `2h`    | The same while such workers run and none is free, or the sign-in of the agent is in use by other runs.                                                                                           |
 
 **A worker that stalls past `lease`** has lost its job to another worker. It asks for its claim again right before every write to the code host, the push of a fix included, and sends nothing when the claim is gone or cannot be read. A write that waits behind others is asked about again when its turn comes.
 

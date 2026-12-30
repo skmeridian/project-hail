@@ -231,7 +231,7 @@ export interface StuckEntry {
   readonly stuck: boolean;
   readonly who: string;
   readonly since: Date | null;
-  /** Finished, or something else has to move first. */
+  /** Finished, being worked on, or something else has to move first. */
   readonly over: boolean;
   readonly notNow: boolean;
   readonly nextLookAt: Date | null;

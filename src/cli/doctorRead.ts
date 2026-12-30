@@ -101,7 +101,10 @@ export async function readPausedRoles(
 /** Where an issue moves by a step of its own. In the line, split or with a pull request it waits for others. */
 const OWN_STEPS: ReadonlySet<string> = new Set(["planning", "building", "opening"]);
 
-/** Every pull request and issue of a status, as the check for work that stands still needs it. */
+/**
+ * Every pull request and issue of a status, as the check for work that stands still needs it.
+ * What is being worked on does not stand still: a silent worker or agent is "stuck" by itself.
+ */
 export function stuckEntriesOf(
   list: StatusList,
   isLive: (repo: string) => boolean,
@@ -110,10 +113,11 @@ export function stuckEntriesOf(
     ...list.entries.map(({ facts, status }) => ({
       name: facts.threadKey,
       live: isLive(facts.repo),
-      stuck: status.state === "stuck",
+      // A due step that no worker takes up is "queued" there, and up to the operator.
+      stuck: status.state === "stuck" || (status.state === "queued" && status.who === "operator"),
       who: status.who,
       since: status.since,
-      over: status.state === "merged" || status.state === "closed" || status.state === "off",
+      over: ["merged", "closed", "off", "working"].includes(status.state),
       notNow: facts.order?.kind === "not-now",
       nextLookAt: status.next?.at ?? null,
     })),
@@ -123,7 +127,7 @@ export function stuckEntriesOf(
       stuck: status.state === "stuck",
       who: status.who,
       since: status.since,
-      over: status.state !== "stuck" && !OWN_STEPS.has(facts.state),
+      over: status.state === "working" || (status.state !== "stuck" && !OWN_STEPS.has(facts.state)),
       notNow: facts.order?.kind === "not-now",
       nextLookAt: status.nextLookAt,
     })),
