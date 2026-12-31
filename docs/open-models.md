@@ -159,7 +159,7 @@ Rules the host enforces on every call:
 
 ### What the allow-list does not do
 
-Enforcement is `tool-policy`, not an operating-system sandbox. Stated plainly:
+Enforcement is `tool-policy`, not an operating-system sandbox:
 
 - **An allowed command is an ordinary process running as the host user**, with the environment the host gives it. The allow-list decides which program starts and with which arguments. It does not confine what that program then does.
 - **The refusal of code-running programs is a list of well-known names, and no such list is complete.** Any program you allow may have a way to execute a file, load a plugin or read a configuration file from the workspace, all of which the model can write. That includes `git` itself, which runs hooks and configured helpers; the entries in the example fix its subcommand and leave no room for an option. Check each program you add, and prefer none.

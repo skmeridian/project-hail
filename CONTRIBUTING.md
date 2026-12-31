@@ -49,7 +49,7 @@ pnpm test:db
 
 ## Using AI coding agents
 
-Contributions written with the help of AI agents are welcome; this project is about them, after all. You are responsible for what you submit: read it, understand it, test it, and make sure you have the right to contribute it under the CLA.
+Contributions written with the help of AI agents are welcome. You are responsible for what you submit: read it, understand it, test it, and make sure you have the right to contribute it under the CLA.
 
 ## This is a public repository
 

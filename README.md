@@ -174,7 +174,7 @@ These pages describe a design under construction, and say so where what they des
 
 ## How Hail compares
 
-Hail describes a design that is not usable yet; the other columns describe categories of existing tools in general terms. If you only need one of these things, a tool from that category is probably the better choice today.
+Hail is pre-alpha. The other columns describe categories of existing tools in general terms. If you only need one of these things, a tool from that category is probably the better choice today.
 
 | Category                           | What it typically does                                                               | Where Hail differs (by design)                                                                                     |
 | ---------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
@@ -183,11 +183,11 @@ Hail describes a design that is not usable yet; the other columns describe categ
 | Merge-only bots and merge queues   | Merge when checks and approvals are in place.                                        | The merge gate is one stage; it also requires a review verdict bound to the head commit and no open hold.          |
 | Desktop multi-agent orchestrators  | Run several agents in parallel on a developer's machine, driven interactively.       | Server-side and event-driven; works from pull requests and explicit human gates rather than a local session.       |
 
-What those tools have and Hail does not: they exist, they are mature, and many need no infrastructure of your own.
+Those tools are mature, and many need no infrastructure of your own.
 
 ## Quick start
 
-**[Try Hail in shadow mode](docs/try-shadow-mode.md)** takes you from nothing to the first result on one machine: Hail reviews, fixes and decides, and writes nothing to GitHub. You would be among the first. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. On 2026-12-27 and 2026-12-28 a live worker reviewed, pushed fixes and answered review comments with a real session of Grok, on a private repository made for that, and published its own checks. On 2026-12-27 it also posted a notice and the answer to an `off`. Merging by Hail has not been tried on a real host. There is no release yet. When its decisions convince you, [go live in steps](docs/deployment.md#going-live-in-steps).
+**[Try Hail in shadow mode](docs/try-shadow-mode.md)** takes you from nothing to the first result on one machine: Hail reviews, fixes and decides, and writes nothing to GitHub. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. On 2026-12-27 and 2026-12-28 a live worker reviewed, pushed fixes and answered review comments with a real session of Grok, on a private repository made for that, and published its own checks. On 2026-12-27 it also posted a notice and the answer to an `off`. Merging by Hail has not been tried on a real host. There is no release yet. When its decisions convince you, [go live in steps](docs/deployment.md#going-live-in-steps).
 
 ## Development
 

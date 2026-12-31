@@ -44,7 +44,7 @@ Hail stops and posts one notice. A trusted person decides.
 
 ### What happens when it gets stuck?
 
-It stops and says so once: what stopped, why, and what you can do. It does not retry forever and it does not go quiet.
+It stops and says so once: what stopped, why, and what you can do. Retries are limited.
 
 ### Does it write code from issues?
 
@@ -111,7 +111,7 @@ Set `forges.<id>.polling.enabled`. A running worker then lists recently updated 
 
 ### Can a hostile pull request make the agent do something harmful?
 
-It can try. Pull request content is given to agents as quoted data, and only trusted people's text is treated as instruction. The design does not rely on the model resisting: agents hold no code-host credentials and cannot merge, approve or label. See the [threat model](threat-model.md), including what Hail does not defend against.
+Pull request content is given to agents as quoted data, and only trusted people's text is treated as instruction. The design does not rely on the model resisting: agents hold no code-host credentials and cannot merge, approve or label. See the [threat model](threat-model.md), including what Hail does not defend against.
 
 ### Is my code sent to a model provider?
 

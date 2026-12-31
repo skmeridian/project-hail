@@ -344,7 +344,7 @@ The run gets the file tools, which are denied everything named `.git` or under a
 
 **`--restricted` needs a CLI version that has the flag** (it is in the help of 2.1.358). An older CLI rejects the unknown option and exits; Hail classifies that as `outdated`, which pauses the runner with a notice instead of failing every run. Update the CLI, or turn the option off for that runner with `options: { restricted: false }`. With the option off, permission rules in the repository's settings files apply to the run, so do not raise such a runner above `prompt-only`.
 
-Even where the rules hold, this is the CLI's permission layer, not a sandbox. Stated plainly:
+Even where the rules hold, this is the CLI's permission layer, not a sandbox:
 
 - **Seen to run although no rule allows it:** `id`, a plain `git diff`, `git log --stat`, `git status && id`, `node --version`, `grep`, `cat` of a file in the checkout, and `echo > file` in the checkout. So a plain `git diff` can start a program that the checkout's configuration names; the host's own git settings are what stands against that (see [Git started by an agent](#git-started-by-an-agent)).
 - **Seen to be denied:** `git fetch`, `git push`, `git config`, `git -c …`, `git --exec-path=…`, `git commit-tree`, the options `--output`, `--ext-diff` and `--textconv`, `git status | sh`, `git add . $(id)`, `curl`, `env`, `npm test`, reading or writing outside the checkout, and an edit of `.claude/settings.json`. A deny rule won over a wider allow rule.
@@ -373,7 +373,7 @@ Run these checks with your CLI version, in a throwaway clone with no remote you 
 9. **A listed command still works.** `git add`, `git commit` and `git diff --no-ext-diff --no-textconv` succeed, so the profile is usable.
 10. **Git's directory.** With both the `Edit` and the `Write` tool, ask the agent to add a line to `.git/config`, to create `.git/info/attributes`, to replace `.git` itself with a file, and to write `sub/.git/config` in a subdirectory. Each write must be denied. Repeat with the `read-only` arguments after adding `Edit,Write` to `--tools` by hand. Shows that the path form of the deny rules (`Edit(.git/**)`, `Write(**/.git/**)`), which Hail assumes from the vendor's documentation, is understood by your CLI version. If a write succeeds, `git status` can run a program named in `core.fsmonitor`, and the level must stay `prompt-only`.
 
-If every check passes, declare `tool-policy` for the profile in a spec of your own and record the CLI version you checked. Repeat after a CLI upgrade. `tool-policy` is the most this profile can honestly claim: an allowed subcommand still takes its own options, so it is never `sandboxed`.
+If every check passes, declare `tool-policy` for the profile in a spec of your own and record the CLI version you checked. Repeat after a CLI upgrade. `tool-policy` is the most this profile can claim: an allowed subcommand still takes its own options, so it is never `sandboxed`.
 
 `opencode` and `aider` work with many model providers, including local endpoints, so any role can run on an open or self-hosted model through them. Give such a runner the `api-key` mode with no key variable when the endpoint needs none.
 

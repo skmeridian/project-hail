@@ -1,6 +1,6 @@
 # Governance
 
-This page describes how Project Hail is run today. It is deliberately short and honest.
+How Project Hail is run today.
 
 ## Current model
 
@@ -13,7 +13,7 @@ The maintainer:
 - cuts releases;
 - handles security reports and Code of Conduct reports.
 
-There is no steering committee, no voting process and no promise of one. This is a single-vendor, source-available project, and it is better to say so than to imply a community governance structure that does not exist.
+There is no steering committee and no voting process.
 
 ## How decisions are made
 
@@ -31,7 +31,7 @@ Contributors keep the copyright in their contributions and grant SK Meridian LLC
 
 ## Continuity
 
-A single maintainer is a real risk for anyone who depends on this project. If the project is ever discontinued, that will be stated clearly at the top of the README. The licence you received with any released version continues to apply to that version.
+If the project is discontinued, the top of the README will say so. The licence you received with any released version continues to apply to that version.
 
 ## Changing this document
 

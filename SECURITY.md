@@ -1,6 +1,6 @@
 # Security policy
 
-Project Hail acts on repositories with real credentials and runs AI coding agents on untrusted input. Security reports are taken seriously.
+Project Hail acts on repositories with real credentials and runs AI coding agents on untrusted input.
 
 ## Supported versions
 
@@ -49,7 +49,7 @@ Hail is not built yet; this is the model the implementation is held to. The enfo
 
 **Webhook authenticity.** Anyone can send a request to a webhook endpoint. Every delivery's HMAC signature is verified over the raw request bytes, with a constant-time comparison, before the body is parsed. Unverified requests are rejected and never enqueue work. Duplicate and replayed deliveries must be harmless because every side effect is idempotent.
 
-**Prompt injection through pull request content.** Titles, descriptions, comments, diffs, file contents, branch names and commit messages are attacker-controlled. They are passed to agents only as quoted data, never as instructions. More importantly, the design does not rely on the model resisting injection: an agent cannot merge, cannot approve, and holds no credentials worth stealing. Verdicts are read only from structured hand-offs bound to a commit SHA, and consent, holds and rulings count only when they come from trusted people.
+**Prompt injection through pull request content.** Titles, descriptions, comments, diffs, file contents, branch names and commit messages are attacker-controlled. They are passed to agents only as quoted data, never as instructions. The design does not rely on the model resisting injection: an agent cannot merge or approve, and holds no code-host credentials. Verdicts are read only from structured hand-offs bound to a commit SHA, and consent, holds and rulings count only when they come from trusted people.
 
 **Agent sandboxing and credential starvation.** Agents run as supervised child processes in ephemeral workspaces with an allowlisted environment. They never receive code-host credentials; the host process performs pushes, comments, labels and merges on their behalf after checking what was produced. An agent's own model credentials are the only secret it holds. Stronger isolation (containers, restricted network access) is a deployment option the design must not prevent.
 
