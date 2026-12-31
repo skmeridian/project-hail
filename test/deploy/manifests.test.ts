@@ -118,6 +118,23 @@ describe("the files under deploy/", () => {
     assert.match(read("systemd", "hail-watch-test.service"), /--test/u);
   });
 
+  it("runs the encrypted copy only after a successful nightly dump and leaves it off by default", () => {
+    const service = serviceSettings(read("systemd", "hail-backup.service"));
+    assert.deepEqual(service.get("ExecStart"), [
+      "/usr/bin/node /usr/local/lib/hail/backup.mjs",
+      "/usr/bin/node /usr/local/lib/hail/backup-copy.mjs",
+    ]);
+    const env = read("systemd", "hail.env.example");
+    for (const name of [
+      "HAIL_BACKUP_COPY_URL",
+      "HAIL_BACKUP_COPY_TENANT",
+      "HAIL_BACKUP_COPY_CLIENT",
+      "HAIL_BACKUP_COPY_SIGNIN",
+      "HAIL_BACKUP_COPY_SEAL_TO",
+    ])
+      assert.match(env, new RegExp(`^${name}=$`, "mu"));
+  });
+
   it("passes the build commit into the image without copying git metadata", () => {
     const dockerfile = readFileSync(path.join(DEPLOY, "..", "Dockerfile"), "utf8");
     assert.match(dockerfile, /ARG HAIL_BUILD_COMMIT/u);

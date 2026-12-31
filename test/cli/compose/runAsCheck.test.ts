@@ -165,7 +165,11 @@ describe("assertRunAs", () => {
         warn: () => undefined,
         platform: "linux",
         pid: 4242,
-        env: { HAIL_ENV_FILE: "/etc/hail/service.env" },
+        env: {
+          HAIL_ENV_FILE: "/etc/hail/service.env",
+          HAIL_BACKUP_COPY_SIGNIN: "/srv/keys/copy.pem",
+          HAIL_BACKUP_DIR: "/srv/dumps",
+        },
         userName: "hail",
         hailUser: "hail",
         launcherExists: () => Promise.resolve(true),
@@ -186,6 +190,8 @@ describe("assertRunAs", () => {
         },
       });
       assert.ok(seen?.paths.includes("/etc/hail/service.env"));
+      assert.ok(seen?.paths.includes("/srv/keys/copy.pem"));
+      assert.ok(seen?.paths.includes("/srv/dumps"));
       assert.ok(seen?.paths.includes("/home/hail"));
       assert.ok(seen?.paths.includes("/home/hail-agent/.claude") === false);
       assert.ok(seen?.paths.includes("/home/other-ai/.claude"));

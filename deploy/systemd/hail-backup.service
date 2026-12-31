@@ -5,10 +5,10 @@
 # older, a drop-in (`systemctl edit hail-backup`) sets the path.
 # STATUS: never installed on a host.
 #
-# One pg_dump a night. The script writes a temporary name, sets mode 600
-# and renames it. HAIL_BACKUP_KEEP is how many finished dumps to keep
-# (default 14). HAIL_BACKUP_DIR must be set. This unit can write only
-# /var/backups/hail; a different directory needs a drop-in ReadWritePaths.
+# One pg_dump a night, then an optional encrypted second copy. The dump
+# script writes a temporary name, sets mode 600 and renames it. The copy
+# runs only after the dump succeeds. HAIL_BACKUP_DIR must be set. This unit
+# can write only /var/backups/hail; another directory needs a drop-in.
 [Unit]
 Description=Project Hail database backup
 Documentation=https://github.com/skmeridian/project-hail/blob/main/docs/deployment.md
@@ -20,6 +20,7 @@ User=hail
 Group=hail
 EnvironmentFile=/etc/hail/hail.env
 ExecStart=/usr/bin/node /usr/local/lib/hail/backup.mjs
+ExecStart=/usr/bin/node /usr/local/lib/hail/backup-copy.mjs
 Nice=10
 IOSchedulingClass=idle
 NoNewPrivileges=yes

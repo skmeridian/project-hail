@@ -1,5 +1,9 @@
 # Working notes
 
+## 2026-12-30: Encrypted backup copy
+
+- Wired `backup-copy.mjs` after a successful systemd dump. `hail doctor` checks its local record, copied dump timestamp and sign-in certificate expiry, including in quick runs when configured. The Azure path has only been tested against an invented server; it has never been run against Azure.
+
 ## 2026-12-30: Chat apps connect through exact addresses only
 
 - The return addresses of Gemini, and some of ChatGPT, contain a project or connector that anybody can make, so none of them is built in. The operator lists exact ones in `HAIL_WEBSITE_APP_ADDRESSES`; the log event `site.app.refused` names the address that an app asked for. Not yet seen with a real Gemini.
