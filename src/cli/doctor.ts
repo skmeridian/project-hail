@@ -34,7 +34,8 @@ export type Need = (typeof NEEDS)[number];
 
 /**
  * The checks that `hail doctor --quick` always runs; the watcher uses this run.
- * `backup` and `arrival` join them where backups are set, or an App gets webhooks.
+ * `backup`, `backup-copy` and `arrival` join them where backups or a second
+ * copy are set, or an App gets webhooks.
  */
 export const QUICK_IDS = [
   "config",
@@ -321,6 +322,76 @@ export function backupNameTime(name: string): Date | null {
   if (match === null) return null;
   const date = new Date(`${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}Z`);
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/** The copy script's state record, accepted only when every field is well formed. */
+export interface BackupCopyRecord {
+  readonly version: 1;
+  readonly dump: string;
+  readonly copiedAt: string;
+  readonly bytes: number;
+  readonly signInEnds: string;
+}
+
+/** Parse the on-disk record as untrusted input. Keep in step with backup-copy.mjs. */
+export function readBackupCopyRecord(text: string): BackupCopyRecord | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+    const record = value as Record<string, unknown>;
+    if (
+      record["version"] !== 1 ||
+      typeof record["dump"] !== "string" ||
+      backupNameTime(record["dump"]) === null ||
+      typeof record["copiedAt"] !== "string" ||
+      !Number.isFinite(Date.parse(record["copiedAt"])) ||
+      new Date(record["copiedAt"]).toISOString() !== record["copiedAt"] ||
+      typeof record["bytes"] !== "number" ||
+      !Number.isSafeInteger(record["bytes"]) ||
+      record["bytes"] <= 0 ||
+      typeof record["signInEnds"] !== "string" ||
+      !Number.isFinite(Date.parse(record["signInEnds"]))
+    )
+      return null;
+    return {
+      version: 1,
+      dump: record["dump"],
+      copiedAt: record["copiedAt"],
+      bytes: record["bytes"],
+      signInEnds: record["signInEnds"],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export type BackupCopyFacts =
+  | { readonly state: "unset" | "no-directory" | "missing" }
+  | {
+      readonly state: "seen";
+      readonly copiedAgeMs: number;
+      readonly dumpAgeMs: number;
+      readonly signInRemainingMs: number;
+    };
+
+/** Check that a second copy exists, is current, and its sign-in certificate remains valid. */
+export function judgeBackupCopy(facts: BackupCopyFacts): Check {
+  if (facts.state === "unset")
+    return line("backup-copy", "warning", "no target is set; the backup has no second copy");
+  if (facts.state === "no-directory")
+    return line("backup-copy", "problem", "HAIL_BACKUP_DIR is not set while a copy target is set");
+  if (facts.state !== "seen") return line("backup-copy", "problem", "no copy was recorded");
+  if (facts.copiedAgeMs < 0)
+    return line("backup-copy", "problem", "the recorded copy time is in the future");
+  if (facts.dumpAgeMs < 0)
+    return line("backup-copy", "problem", "the copied backup has a future timestamp");
+  if (facts.dumpAgeMs > 26 * 60 * 60 * 1000)
+    return line("backup-copy", "problem", "the copied backup is older than 26 hours");
+  if (facts.signInRemainingMs <= 0)
+    return line("backup-copy", "problem", "the copy sign-in certificate has expired");
+  if (facts.signInRemainingMs <= 30 * 24 * 60 * 60 * 1000)
+    return line("backup-copy", "warning", "the copy sign-in certificate expires within 30 days");
+  return line("backup-copy", "ok", "the second backup copy is recent");
 }
 
 /** The worker check. A version that is not a plain Hail version is printed as `?`. */

@@ -1,0 +1,14 @@
+{
+  "item": "Encrypted backup copy (`deploy/systemd/backup-copy.mjs`)",
+  "level": "unit",
+  "wired": "yes",
+  "date": "2026-12-30",
+  "evidence": [
+    "test/deploy/backupCopy.test.ts",
+    "test/deploy/manifests.test.ts",
+    "test/cli/doctor.test.ts",
+    "docs/setup.md"
+  ],
+  "limits": "The systemd backup service runs this after a successful dump when configured. The tests seal with the real openssl program, send to an invented server on the same machine and open the copy again. It has never been run against Azure or installed on a host, and no certificate was ever renewed.",
+  "covers": []
+}

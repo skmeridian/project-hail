@@ -7,6 +7,7 @@ import {
   configUsable,
   judgeAgents,
   judgeBackup,
+  judgeBackupCopy,
   judgeConfig,
   judgeDatabase,
   judgeDisk,
@@ -38,6 +39,7 @@ import type {
   SpaceFacts,
   WorkerFacts,
   BackupFacts,
+  BackupCopyFacts,
   WorkFacts,
   QuickSettingsFacts,
 } from "./doctor.js";
@@ -64,6 +66,7 @@ export interface DoctorPorts {
   janitor(): Promise<JanitorFacts>;
   notices(): Promise<NoticeFacts>;
   backup?(): Promise<BackupFacts>;
+  backupCopy?(): Promise<BackupCopyFacts>;
 }
 
 /** Which reads to make. `--quick` is the alive checks only. */
@@ -140,6 +143,19 @@ export async function gatherDoctor(ports: DoctorPorts, options: GatherOptions): 
       backup.detail !== "HAIL_BACKUP_DIR is not set; nightly backups are not checked"
     )
       checks.push(backup);
+  }
+  if (ports.backupCopy !== undefined) {
+    const copy = await one(
+      "backup-copy",
+      () => ports.backupCopy?.() ?? Promise.resolve({ state: "missing" as const }),
+      judgeBackupCopy,
+    );
+    if (
+      !options.quick ||
+      copy.level !== "warning" ||
+      copy.detail !== "no target is set; the backup has no second copy"
+    )
+      checks.push(copy);
   }
   const disk = usable ? await one("disk", () => ports.disk(), judgeDisk) : notChecked("disk");
   const memory = usable

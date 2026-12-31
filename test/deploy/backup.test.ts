@@ -101,7 +101,7 @@ describe("database backup", () => {
       HAIL_BACKUP_DIR: out,
       HAIL_DATABASE_URL: "postgres:///hail",
       HAIL_MODE_FILE: path.join(root, "mode"),
-      HOME: "/home/sk/hail-codex-tmp/hail-grok-ops/home",
+      HOME: os.tmpdir(),
     };
     assert.equal(
       await run(process.execPath, [BACKUP_PROGRAM], { ...env, HAIL_FAKE_MODE: "ok" }),

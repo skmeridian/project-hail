@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { stringify } from "yaml";
 
@@ -6,6 +7,8 @@ import { plainVersion } from "../../src/cli/buildVersion.js";
 import {
   QUICK_IDS,
   backupNameTime,
+  judgeBackupCopy,
+  readBackupCopyRecord,
   ageOf,
   doctorExit,
   formatDoctor,
@@ -32,6 +35,7 @@ import {
   needsOf,
 } from "../../src/cli/doctor.js";
 import { gatherDoctor } from "../../src/cli/doctorGather.js";
+import { readCopyState } from "../../deploy/systemd/backup-copy.mjs";
 import type { DoctorPorts } from "../../src/cli/doctorGather.js";
 import {
   eventVia,
@@ -40,6 +44,7 @@ import {
 } from "../../src/cli/doctorRead.js";
 import { EXIT_FAILURE, EXIT_OK, runCli } from "../../src/cli/run.js";
 import { minimal } from "../config/fixtures.js";
+import { FakeConfigFiles } from "../fakes/configFiles.js";
 import { testContext } from "./support.js";
 
 const MARKER = "marker-db-down";
@@ -73,6 +78,7 @@ function ports(over: Partial<DoctorPorts> = {}): DoctorPorts {
     secrets: ready([{ state: "none" }]),
     janitor: ready({ state: "seen", recent: true }),
     notices: ready({ state: "count", open: 0 }),
+    backupCopy: ready({ state: "unset" }),
     ...over,
   };
 }
@@ -501,6 +507,43 @@ describe("doctor judgements", () => {
     assert.equal(full.find((check) => check.id === "stuck")?.level, "ok");
   });
 
+  it("checks the encrypted copy in quick runs and reads the backup script's state format", async () => {
+    const savedByScript = JSON.stringify({
+      version: 1,
+      dump: "hail-20261230T110000Z.dump",
+      copiedAt: "2026-12-30T11:10:00.000Z",
+      bytes: 123,
+      signInEnds: "2027-12-30T00:00:00.000Z",
+    });
+    assert.deepEqual(readBackupCopyRecord(savedByScript), readCopyState(savedByScript));
+    assert.equal(readBackupCopyRecord("{bad"), null);
+    assert.equal(judgeBackupCopy({ state: "missing" }).detail, "no copy was recorded");
+    assert.equal(judgeBackupCopy({ state: "no-directory" }).level, "problem");
+    assert.equal(judgeBackupCopy({ state: "unset" }).level, "warning");
+    const ok = {
+      state: "seen" as const,
+      copiedAgeMs: 0,
+      dumpAgeMs: DAY,
+      signInRemainingMs: 31 * DAY,
+    };
+    assert.equal(judgeBackupCopy(ok).level, "ok");
+    assert.equal(judgeBackupCopy({ ...ok, copiedAgeMs: -1 }).level, "problem");
+    assert.equal(judgeBackupCopy({ ...ok, dumpAgeMs: 27 * DAY }).level, "problem");
+    assert.equal(judgeBackupCopy({ ...ok, signInRemainingMs: 0 }).level, "problem");
+    assert.equal(judgeBackupCopy({ ...ok, signInRemainingMs: 30 * DAY }).level, "warning");
+    const quick = await gatherDoctor(ports({ backupCopy: ready({ state: "missing" }) }), {
+      quick: true,
+    });
+    assert.equal(quick.find((check) => check.id === "backup-copy")?.level, "problem");
+    const absent = await gatherDoctor(ports({ backupCopy: ready({ state: "unset" }) }), {
+      quick: true,
+    });
+    assert.equal(
+      absent.some((check) => check.id === "backup-copy"),
+      false,
+    );
+  });
+
   it("parses backup age from the custom dump filename", () => {
     assert.equal(
       backupNameTime("hail-20261228T150405Z.dump")?.toISOString(),
@@ -760,6 +803,31 @@ describe("doctor judgements", () => {
 });
 
 describe("hail doctor", () => {
+  it("reads the configured copy record through the command file port", async () => {
+    const record = JSON.stringify({
+      version: 1,
+      dump: "hail-20260101T000000Z.dump",
+      copiedAt: "2026-01-01T00:00:00.000Z",
+      bytes: 123,
+      signInEnds: "2027-01-01T00:00:00.000Z",
+    });
+    const { context, out } = testContext({
+      env: {
+        HAIL_CONFIG: stringify(minimal()),
+        HAIL_BACKUP_DIR: "/var/backups/hail",
+        HAIL_BACKUP_COPY_URL: "https://examplestore.invalid/nightly",
+      },
+      files: new FakeConfigFiles({ [path.join("/var/backups/hail", "copy-state.json")]: record }),
+    });
+    await runCli(["doctor", "--quick", "--json"], context);
+    const body = JSON.parse(out()) as { checks: { id: string; level: string; detail: string }[] };
+    const check = body.checks.find((item) => item.id === "backup-copy");
+    assert.equal(check?.level, "ok");
+    assert.equal(check?.detail, "the second backup copy is recent");
+    assert.equal(out().includes("/var/backups/hail"), false);
+    assert.equal(out().includes("examplestore"), false);
+  });
+
   it("exits 1 on a problem, prints no secret, and does not throw", async () => {
     const { context, out, err } = testContext({
       env: { HAIL_DATABASE_URL: `postgres://hail:${MARKER}@db.example.test/hail` },

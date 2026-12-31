@@ -7,9 +7,10 @@
     "test/deploy/manifests.test.ts",
     "test/deploy/backup.test.ts",
     "test/deploy/watch.test.ts",
+    "test/deploy/backupCopy.test.ts",
     "deploy/README.md",
     "docs/deployment.md"
   ],
-  "limits": "Never installed on a host. The backup uses custom-format dumps and validates them with pg_restore --list; tests use an invented pg_dump and pg_restore. The watcher tracks each check and about value, retries failed messages independently and sends sign-of-life only after readable doctor output; no outside monitoring service has been connected. Root-owned command-file execution is skipped in non-root tests. Nothing checks the rest of the units.",
+  "limits": "Never installed on a host. The backup uses custom-format dumps and validates them with pg_restore --list; tests use an invented pg_dump and pg_restore. The watcher tracks each check and about value, retries failed messages independently and sends sign-of-life only after readable doctor output; no outside monitoring service has been connected. Root-owned command-file execution is skipped in non-root tests. The encrypted copy was tested against an invented server only, never Azure. Nothing checks the rest of the units.",
   "covers": ["deploy:systemd"]
 }
