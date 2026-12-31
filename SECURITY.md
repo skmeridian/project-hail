@@ -45,7 +45,7 @@ Out of scope: vulnerabilities in third-party agent CLIs, code hosts or dependenc
 
 ## Threat model (summary)
 
-Hail is not built yet; this is the model the implementation is held to. The enforceable rules are in [AGENTS.md](AGENTS.md).
+Hail is pre-alpha. This is the model the implementation is held to; [docs/status.md](docs/status.md) says what is built and tested. The enforceable rules are in [AGENTS.md](AGENTS.md).
 
 **Webhook authenticity.** Anyone can send a request to a webhook endpoint. Every delivery's HMAC signature is verified over the raw request bytes, with a constant-time comparison, before the body is parsed. Unverified requests are rejected and never enqueue work. Duplicate and replayed deliveries must be harmless because every side effect is idempotent.
 

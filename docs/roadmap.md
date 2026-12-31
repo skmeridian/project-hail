@@ -2,7 +2,7 @@
 
 What Project Hail intends to build, in what order, and how far each part has got.
 
-**Status: pre-alpha. Start with a [trial in shadow mode](try-shadow-mode.md).** There are no dates. Versions are scopes, not promises.
+**Status: pre-alpha. Start with a [trial in shadow mode](try-shadow-mode.md).** There are no dates.
 
 ## How to read this page
 
@@ -105,22 +105,22 @@ Review, fix, optional external review and merge gate, for pull requests that alr
 | Metrics: registry, catalogue, exporters                                          | In progress | Registry, Prometheus, OTLP and StatsD exporters, log sinks, a tracer, status snapshot queries. `observability.metrics` selects the exporter; few modules record yet                                                                                                                                                                  |
 | Worker replacement on long-lived hosts (`hail supervise`)                        | In progress | Generation state machine, stores, the supervisor shell, triggers and health probe. No `hail supervise` command, and the worker loop does not consult the claim gate                                                                                                                                                                  |
 | Container image and documented topologies: VM, containers, serverless ingest     | In progress | Image, example manifests, Lambda and Functions wrappers. No manifest under `deploy/` was started. A transient systemd unit, not those files, ran a shadow poll ([details](status.md#deployment-shapes))                                                                                                                              |
-| User documentation: installation, configuration, operations                      | In progress | Configuration and operations pages, and [a guide to a trial](try-shadow-mode.md). No installation guide                                                                                                                                                                                                                              |
+| User documentation: installation, configuration, operations                      | In progress | Configuration and operations pages, [a guide to a trial](try-shadow-mode.md) and [an installation guide](setup.md). The installation guide has not been followed on a real host                                                                                                                                                      |
 
 ## v0.2: issue to pull request
 
 A builder turns an opted-in issue into a pull request, which then enters the v0.1 loop. [ADR 0008](decisions/0008-issue-to-pull-request-builder.md) has the decisions, and [building.md](building.md) says how to use it. It is off until a repository switches it on, and it has not run on the real GitHub.
 
-| Item                                     | Status      | On `main`                                                                                                                             |
-| ---------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Consent and trust rules for issues       | In progress | A maintainer's label starts a build, an edit by anybody else afterwards holds it. Called by the look at an issue.                     |
-| What Hail remembers about an issue       | In progress | One row per issue (`build_item`), saved plans and saved results                                                                       |
-| Reading issues, and the parts of a split | In progress | By webhook and by polling, on GitHub only. Parts are created as linked issues and built in order                                      |
-| Order, the cap and the split             | In progress | Labels, then waiting time. One build at a time, up to `build.max_open_prs`                                                            |
-| Builder role and its result protocol     | In progress | The roles `plan` and `build`, each with its own agents, model and effort                                                              |
-| Pull request creation by the host        | In progress | A new branch, then the pull request. Followed until it is merged or closed. A build that is not proven waits for a person             |
-| Budgets and notices for builder threads  | In progress | Budgets per issue, which count for its pull request too. One comment for every stop                                                   |
-| Read-only status and a website           | In progress | `hail status` shows issues. The website shows the same list and changes nothing. Changing settings and the order there is not started |
+| Item                                     | Status      | On `main`                                                                                                                          |
+| ---------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Consent and trust rules for issues       | In progress | A maintainer's label starts a build, an edit by anybody else afterwards holds it. Called by the look at an issue.                  |
+| What Hail remembers about an issue       | In progress | One row per issue (`build_item`), saved plans and saved results                                                                    |
+| Reading issues, and the parts of a split | In progress | By webhook and by polling, on GitHub only. Parts are created as linked issues and built in order                                   |
+| Order, the cap and the split             | In progress | Labels, then waiting time. One build at a time, up to `build.max_open_prs`                                                         |
+| Builder role and its result protocol     | In progress | The roles `plan` and `build`, each with its own agents, model and effort                                                           |
+| Pull request creation by the host        | In progress | A new branch, then the pull request. Followed until it is merged or closed. A build that is not proven waits for a person          |
+| Budgets and notices for builder threads  | In progress | Budgets per issue, which count for its pull request too. One comment for every stop                                                |
+| Read-only status and a website           | In progress | `hail status` shows issues. The website shows the same list, and can change settings and the order. It has never run at Cloudflare |
 
 ## v0.3: orchestrator
 
@@ -130,7 +130,7 @@ Deciding what to work on next across many pull requests and issues. Issues are o
 | ------------------------------------ | ----------- | ----------------------------------------------------------------------------------- |
 | Queue ranking                        | In progress | Opted-in issues of one repository are ranked. Across repositories it is not started |
 | Work-in-progress floor and ceiling   | In progress | One build at a time in a repository, up to `build.max_open_prs`                     |
-| Reporting on what is queued, and why | In progress | `hail status` and the website name the step and the reason. No place in line yet    |
+| Reporting on what is queued, and why | In progress | `hail status` and the website name the step, the reason and the place in line       |
 
 ## Not planned
 

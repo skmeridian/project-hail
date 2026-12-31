@@ -9,6 +9,6 @@
     "test/web/changePage.test.ts",
     "test/core/siteChanges.dbtest.ts"
   ],
-  "limits": "Nothing of it has run at Cloudflare. The order of issues and pull requests has no page yet.",
+  "limits": "Nothing of it has run at Cloudflare.",
   "covers": []
 }

@@ -1,8 +1,8 @@
 # History: where we started and why we built this
 
-Project Hail (HAIL: Human AI Loop) is a redesign of an internal bot. This page says where it came from, what the earlier system taught us, and why the result is a new codebase instead of a release of the old one.
+Project Hail (HAIL: Human AI Loop) is a redesign of an internal bot.
 
-**Status today: pre-alpha.** Hail can only be [tried in shadow mode](try-shadow-mode.md). This page describes history and intent; the [roadmap](roadmap.md) says what exists.
+**Status today: pre-alpha.** Start with a [trial in shadow mode](try-shadow-mode.md). The [roadmap](roadmap.md) says what exists.
 
 ## Where it started
 
@@ -78,10 +78,10 @@ The project is called Project Hail. The command, the package and the configurati
 
 **Licence.** Hail is source-available under the PolyForm Small Business License: free for individuals and small companies, with paid commercial licences for larger organisations. The aim is that the people who can least afford it pay nothing, and that organisations which benefit most help fund the work. Permissive and copyleft licences were considered and do not do that. Hail is therefore not open source. See [ADR 0002](decisions/0002-license.md).
 
-**Replaced.** Two parts of the earlier system were replaced. Both replacements are planned and neither is on `main` yet.
+**Replaced.** Two parts of the earlier system are not carried over in their old form. Their replacements are in progress, and neither works end to end yet.
 
-- Hot code reload inside a running worker was replaced by supervised worker generations (optional, VM-only: `hail supervise`). A supervisor starts a new worker generation, checks that it is healthy, and lets the old one finish its jobs and exit. No module is swapped inside a live process, and running agents are not killed.
-- Organisation-specific policy compiled into the code was replaced by configuration and policy plugins. A deployment supplies its own rules as plugins that can add or tighten conditions and cannot weaken a built-in one.
+- Hot code reload inside a running worker is to be replaced by supervised worker generations (optional, VM-only: `hail supervise`). A supervisor starts a new worker generation, checks that it is healthy, and lets the old one finish its jobs and exit. No module is swapped inside a live process, and running agents are not killed.
+- Organisation-specific policy compiled into the code is to be replaced by configuration and policy plugins. A deployment supplies its own rules as plugins that can add or tighten conditions and cannot weaken a built-in one.
 
 The reasons are in [ADR 0006](decisions/0006-policy-plugins-and-supervised-reload.md). The requirements gathered on the day of the decision are summarised in [ADR 0007](decisions/0007-requirements-r1-r11.md).
 

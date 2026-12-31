@@ -31,7 +31,7 @@ Contributors keep the copyright in their contributions and grant SK Meridian LLC
 
 ## Continuity
 
-If the project is discontinued, the top of the README will say so. The licence you received with any released version continues to apply to that version.
+Hail has one maintainer. Whoever depends on it carries the risk that the work stops. If the project is discontinued, the top of the README will say so. The licence you received with any released version continues to apply to that version.
 
 ## Changing this document
 

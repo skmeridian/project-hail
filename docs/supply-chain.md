@@ -2,7 +2,7 @@
 
 Project Hail acts on repositories with real credentials. A compromised dependency, GitHub Action, base image or build tool would run with that access, so this repository keeps the surface small and pinned. The rules are in [AGENTS.md](../AGENTS.md#supply-chain). This page says how each rule is enforced, what is not enforced by a machine, and how to add a dependency.
 
-This page is about the Hail repository itself. Keeping secrets and vulnerable dependencies out of the pull requests Hail drives is a separate, planned feature.
+This page is about the Hail repository itself. Keeping secrets and vulnerable dependencies out of the pull requests Hail drives is the job of the [security gate](security-gate.md).
 
 ## The check
 

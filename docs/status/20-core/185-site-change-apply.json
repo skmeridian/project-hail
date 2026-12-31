@@ -9,6 +9,6 @@
     "test/core/siteChanges.dbtest.ts",
     "test/e2e/siteChange.dbtest.ts"
   ],
-  "limits": "No page of the website makes one yet. One change has gone the whole way in a test: from the website's store over a report into a real database, through `hail tick`, into the next review and back. The rights were never asked at a real code host, and nothing of it has run at Cloudflare.",
+  "limits": "One change has gone the whole way in a test: from the website's store over a report into a real database, through `hail tick`, into the next review and back. The rights were never asked at a real code host, and nothing of it has run at Cloudflare.",
   "covers": []
 }

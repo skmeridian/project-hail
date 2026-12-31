@@ -192,7 +192,8 @@ These rules cover every text of the project: documentation, website, notices, pu
 - State the fact and stop.
 - Do not comment on the text itself: nothing about how honest, plain, short or deliberate it is.
 - No closing morals, no slogans, no praise of the project.
-- Remove a sentence if the reader loses no fact, instruction or reason without it.
+- Remove a sentence if the reader loses no fact, limit, warning, instruction or reason without it.
+- Accepted decision records and dated log entries are not rewritten for style.
 
 ## Windows compatibility
 

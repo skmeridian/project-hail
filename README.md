@@ -112,7 +112,7 @@ Linux, macOS and native Windows are all intended hosts for the worker; the unit 
 
 **[docs/status.md](docs/status.md) is the answer: what is confirmed to work, and what is not.** For every code host, runner, deployment shape, engine part, handler, scanner, exporter, secrets provider, command and platform it gives one of five evidence levels (live-verified, integration-tested, unit-tested, written from documentation, not built), the test or document behind it, and its known limits. That page is generated from a data file and checked against the tree by a test, so it is the one place this detail is kept.
 
-The short version, as of 2026-12-28:
+As of 2026-12-28:
 
 - **The worker runs the loop.** `hail worker` claims jobs from Postgres and composes the GitHub code host behind the write guard, and on a worker that takes agent jobs a labelled pull request is measured, reviewed, fixed and brought to the merge gate. In shadow mode nothing is posted, pushed or merged: the log says what would have been. In live mode those writes are sent. What has been tried on a real host is the next point. The other commands that do anything are `hail config check`, `hail migrate`, `hail poll --once`, which queues jobs by polling, `hail serve`, which queues them from webhooks, and `hail tick`, which polls and applies the database retention.
 - **On a real code host.** Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. On 2026-12-27 and 2026-12-28 a live worker reviewed, pushed fixes and answered review comments with a real session of Grok, on a private repository made for that, and published its own checks. On 2026-12-27 it also posted a notice and the answer to an `off`. Merging by Hail has not been tried on a real host. Nothing has been run against a model API called directly or a cloud service.
@@ -170,7 +170,7 @@ There are no dates. The item-by-item status is in [docs/roadmap.md](docs/roadmap
 | [docs/decisions/](docs/decisions/README.md)        | Architecture decision records: why Hail is built the way it is.                     |
 | [docs/README.md](docs/README.md)                   | The full documentation index.                                                       |
 
-These pages describe a design under construction, and say so where what they describe is not built. [Try Hail in shadow mode](docs/try-shadow-mode.md) is the short trial. [Install Hail](docs/setup.md) is the permanent install, for a service that stays up. The units in `deploy/systemd` ran on 2026-12-28 in an empty Ubuntu 24.04 container with systemd, by the steps of `docs/setup.md`, with an invented App and no agent signed in; they have not run on a real host. A transient systemd unit did run a shadow poll; it is not those files.
+[Try Hail in shadow mode](docs/try-shadow-mode.md) is the short trial. [Install Hail](docs/setup.md) is the permanent install, for a service that stays up. The units in `deploy/systemd` ran on 2026-12-28 in an empty Ubuntu 24.04 container with systemd, by the steps of `docs/setup.md`, with an invented App and no agent signed in; they have not run on a real host. A transient systemd unit did run a shadow poll; it is not those files.
 
 ## How Hail compares
 

@@ -113,7 +113,7 @@ The record of everything Hail creates outside the database: workspaces, temporar
 
 ### Budget
 
-A configured limit on what Hail may spend: tokens, cost, agent runs, rounds or time, for a run, a pull request, a repository, a runner or the whole installation. Reaching a budget is handled by an explicit policy (fail over to another runner, downgrade, pause, or stop with one notice).
+A configured limit on what Hail may spend: tokens, cost, agent runs, rounds or time, for a run, a pull request, a repository, a runner or the whole installation. Reaching a budget is handled by an explicit policy (fail over to another runner, downgrade, pause, or stop with one notice). When no other action applies, Hail stops with one notice. A failover is logged and posts no notice.
 
 ### Tick
 
