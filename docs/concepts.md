@@ -16,7 +16,7 @@ At most one job runs for a thread at any moment. This is enforced in the databas
 
 ### Head
 
-The commit at the tip of the pull request's branch, named by its SHA. Almost every decision Hail makes is about a specific head. When the head moves, facts about the old head stop being facts about the pull request.
+The commit at the tip of the pull request's branch, named by its SHA. Almost every decision Hail makes is about a specific head. When the head moves, facts about the old head no longer apply.
 
 ### Round
 
@@ -91,7 +91,7 @@ Agents perform no effects. An agent returns a structured result, and the host de
 
 ### Notice
 
-The message Hail posts when it stops and needs a person. A notice says what stopped, why, and what someone can do next. Exactly one notice is posted for a given reason at a given head (when jobs fail, one for each step that failed): not zero, so nobody is left guessing, and not several, so nobody learns to ignore them.
+The message Hail posts when it stops and needs a person. A notice says what stopped, why, and what someone can do next. Exactly one notice is posted for a given reason at a given head (when jobs fail, one for each step that failed).
 
 ### Runner
 
@@ -113,7 +113,7 @@ The record of everything Hail creates outside the database: workspaces, temporar
 
 ### Budget
 
-A configured limit on what Hail may spend: tokens, cost, agent runs, rounds or time, for a run, a pull request, a repository, a runner or the whole installation. Reaching a budget is handled by an explicit policy (fail over to another runner, downgrade, pause, or stop with one notice). It is never a silent overrun and never a silent loop.
+A configured limit on what Hail may spend: tokens, cost, agent runs, rounds or time, for a run, a pull request, a repository, a runner or the whole installation. Reaching a budget is handled by an explicit policy (fail over to another runner, downgrade, pause, or stop with one notice). When no other action applies, Hail stops with one notice. A failover is logged and posts no notice.
 
 ### Tick
 

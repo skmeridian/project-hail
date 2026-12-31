@@ -9,7 +9,7 @@ Project Hail measures every agent run and enforces limits on what it spends. Thi
 1. **Hail's own budgets**: limits you configure.
 2. **A provider's allowance**: a runner reports that its subscription window or credits are used up (`usage-exhausted`), that it is signed out or its key was revoked (`auth`), or that the tool is too old to run (`outdated`).
 
-Both go through the same exhaustion policy, so there is one place to look and one set of behaviours to learn.
+Both go through the same exhaustion policy.
 
 A provider being briefly overloaded (`capacity`) is **not** exhaustion. It is a transient error: the job is retried with backoff and no breaker opens.
 

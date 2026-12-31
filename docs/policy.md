@@ -25,7 +25,7 @@ A plugin **cannot**:
 - change what other rules see. Each rule gets its own copy of its input;
 - raise a limit, grant consent, lift a hold or approve anything.
 
-Plugins are code the operator chose to install, and they run inside the Hail process. The restrictions above stop mistakes and keep the rules honest; they are not a sandbox against a hostile plugin. Install only plugins you trust, exactly as you would any dependency.
+Plugins are code the operator chose to install, and they run inside the Hail process. The restrictions above stop mistakes; they are not a sandbox against a hostile plugin. Install only plugins you trust, exactly as you would any dependency.
 
 ## Writing a plugin
 

@@ -2,7 +2,7 @@
 
 How to set up Project Hail (HAIL: Human AI Loop) so that it helps, for people who have never run a loop of AI agents before.
 
-**Where this advice comes from.** Before Hail we ran an earlier internal bot of this kind every day for months ([HISTORY.md](HISTORY.md)). This page is what we took from that, plus a review of Hail's defaults. It is experience, not a benchmark. The figures are rounded rules of thumb from one team's work, or our own choice of a starting point. Start from them, then watch your own pull requests.
+**Where this advice comes from.** Before Hail we ran an earlier internal bot of this kind every day for months ([HISTORY.md](HISTORY.md)). This page is what we took from that, plus a review of Hail's defaults. The figures are rounded rules of thumb from one team's work, or our own choice of a starting point. Start from them, then watch your own pull requests.
 
 **Hail itself is pre-alpha.** Today you can only [try it in shadow mode](try-shadow-mode.md), where it writes nothing; [status.md](status.md) says what works. No advice here comes from running Hail itself. The settings named here load and are checked today. Three marks are used:
 
@@ -10,7 +10,7 @@ How to set up Project Hail (HAIL: Human AI Loop) so that it helps, for people wh
 - **Your side**: something you set up outside Hail, such as CI or the code host.
 - **Planned**: Hail does not have it yet. Do it by hand until it does.
 
-## The short version
+## Starting points
 
 1. Start with one repository in shadow mode, then let a person do the merging.
 2. Keep each pull request under about 450 changed lines, about one thing.

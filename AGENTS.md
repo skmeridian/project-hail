@@ -185,6 +185,16 @@ These rules bind every contributor, human or AI, whatever private material they 
 9. **Private reference material stays out.** Keep it outside the repository tree, never paste it into a pull request, issue or commit message, and never send it to an external service.
 10. **Check before you push, and never fix a leak quietly.** Search your diff, commit messages and branch name for anything covered by rules 2 to 4. Reviewers reject a pull request that contains any. If something private is ever pushed, tell the maintainer immediately; rewriting published history is the maintainer's decision, not yours.
 
+## Writing
+
+These rules cover every text of the project: documentation, website, notices, pull requests, issues and code comments.
+
+- State the fact and stop.
+- Do not comment on the text itself: nothing about how honest, plain, short or deliberate it is.
+- No closing morals, no slogans, no praise of the project.
+- Remove a sentence if the reader loses no fact, limit, warning, instruction or reason without it.
+- Accepted decision records and dated log entries are not rewritten for style.
+
 ## Windows compatibility
 
 Native Windows is a first-class host for the worker. CI runs the unit tests on Windows.

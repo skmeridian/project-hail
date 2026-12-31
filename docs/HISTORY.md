@@ -1,12 +1,12 @@
 # History: where we started and why we built this
 
-Project Hail (HAIL: Human AI Loop) is a redesign, not a first attempt. This page says where it came from, what the earlier system taught us, and why the result is a new codebase instead of a release of the old one.
+Project Hail (HAIL: Human AI Loop) is a redesign of an internal bot.
 
-**Status today: pre-alpha.** Hail can only be [tried in shadow mode](try-shadow-mode.md). This page describes history and intent; the [roadmap](roadmap.md) says what exists.
+**Status today: pre-alpha.** Start with a [trial in shadow mode](try-shadow-mode.md). The [roadmap](roadmap.md) says what exists.
 
 ## Where it started
 
-In mid-2026 SK Meridian LLC built an internal bot to keep pull requests moving on its own software with AI coding agents. The idea was simple: one agent reviews a pull request, another agent fixes what the review found, an outside reviewer gives a second opinion, and a gate merges when the conditions are met. People decide which pull requests the bot may touch, and can stop it.
+In mid-2026 SK Meridian LLC built an internal bot to keep pull requests moving on its own software with AI coding agents. One agent reviews a pull request, another agent fixes what the review found, an outside reviewer gives a second opinion, and a gate merges when the conditions are met. People decide which pull requests the bot may touch, and can stop it.
 
 The first version was small: a webhook receiver, a job queue in Postgres, and a loop that started an agent command-line tool for each job. It was rewritten once from scratch when the first design ran out of room.
 
@@ -14,11 +14,11 @@ The first version was small: a webhook receiver, a job queue in Postgres, and a 
 
 The bot was used every day, in production, for months. Over that time it grew to roughly fifty thousand lines of TypeScript, a few hundred test files, about thirty kinds of job, adapters for three agent command-line tools, a builder that turned issues into pull requests, and an orchestrator that decided what to work on next.
 
-Most of that growth was reaction. Something went wrong, a rule was added so it could not go wrong the same way again, and a test was added to hold the rule. That is a good way to learn what a system like this needs. It is a poor way to arrive at a clean design.
+Most of that growth was reaction. Something went wrong, a rule was added so it could not go wrong the same way again, and a test was added to hold the rule.
 
 ## What worked, and is kept
 
-These ideas survived months of daily use and are carried into Hail unchanged in spirit:
+These ideas survived months of daily use and are carried into Hail:
 
 - **Webhook-driven, with a durable job queue.** Events become rows before anything acts on them. A restart loses nothing that was accepted.
 - **One job in flight per pull request.** Two agents never work on the same pull request at the same time.
@@ -52,8 +52,6 @@ Moving the mechanical work out of the agents and into the coded bot process cut 
 
 The saving was large enough that there was an unused allowance left over, which would otherwise have expired. That surplus was spent building Hail, by AI agents working in parallel under human direction.
 
-So the project is two things at once: a product of the token savings, and a demonstration of the idea that produced them.
-
 ## The decision
 
 On 2026-12-24 the decision was made to build a generic, vendor-neutral, configurable version in public:
@@ -66,7 +64,7 @@ The structural choices are recorded in [ADR 0004](decisions/0004-redesign-princi
 
 ## The name
 
-HAIL stands for Human AI Loop. The name is the design in three words:
+HAIL stands for Human AI Loop:
 
 - **Human.** People decide what may be worked on and can stop it at any point.
 - **AI.** A model is called only for judgment: reviewing a diff, writing a fix, resolving a real conflict.
@@ -78,12 +76,12 @@ The project is called Project Hail. The command, the package and the configurati
 
 **Principles.** Each pain above became a rule. State is owned by the host and stored in the database. One typed client talks to the code host. Agents are supervised separately from the worker loop. Configuration is one validated file. Policy is configuration, not code. Every resource is registered before it is created, and a janitor can remove all of it. The process is coded, and a model is called only for judgment. The full list is in the [README](../README.md#design-principles), stated as rules in [AGENTS.md](../AGENTS.md), with the reasons in the [decision records](decisions/README.md).
 
-**Licence.** Hail is source-available under the PolyForm Small Business License: free for individuals and small companies, with paid commercial licences for larger organisations. The aim is that the people who can least afford it pay nothing, and that organisations which benefit most help fund the work. Permissive and copyleft licences were considered and do not do that. The cost is that Hail is not open source and must not be described as such. See [ADR 0002](decisions/0002-license.md).
+**Licence.** Hail is source-available under the PolyForm Small Business License: free for individuals and small companies, with paid commercial licences for larger organisations. The aim is that the people who can least afford it pay nothing, and that organisations which benefit most help fund the work. Permissive and copyleft licences were considered and do not do that. Hail is therefore not open source. See [ADR 0002](decisions/0002-license.md).
 
-**Replaced, not dropped.** Two parts of the earlier system answered a real need in a form that could not be kept. The need stays; the form changes. Both replacements are planned and neither is on `main` yet.
+**Replaced.** Two parts of the earlier system are not carried over in their old form. Their replacements are in progress, and neither works end to end yet.
 
-- Hot code reload inside a running worker was replaced by supervised worker generations (optional, VM-only: `hail supervise`). A supervisor starts a new worker generation, checks that it is healthy, and lets the old one finish its jobs and exit. No module is swapped inside a live process, and running agents are not killed.
-- Organisation-specific policy compiled into the code was replaced by configuration and policy plugins. A deployment supplies its own rules as plugins that can add or tighten conditions and cannot weaken a built-in one.
+- Hot code reload inside a running worker is to be replaced by supervised worker generations (optional, VM-only: `hail supervise`). A supervisor starts a new worker generation, checks that it is healthy, and lets the old one finish its jobs and exit. No module is swapped inside a live process, and running agents are not killed.
+- Organisation-specific policy compiled into the code is to be replaced by configuration and policy plugins. A deployment supplies its own rules as plugins that can add or tighten conditions and cannot weaken a built-in one.
 
 The reasons are in [ADR 0006](decisions/0006-policy-plugins-and-supervised-reload.md). The requirements gathered on the day of the decision are summarised in [ADR 0007](decisions/0007-requirements-r1-r11.md).
 
@@ -103,4 +101,4 @@ The reasons are in [ADR 0006](decisions/0006-policy-plugins-and-supervised-reloa
 
 ## Status today
 
-Pre-alpha. A worker runs the loop in shadow mode. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. On 2026-12-27 and 2026-12-28 a live worker reviewed, pushed fixes and answered review comments with a real session of Grok, on a private repository made for that, and published its own checks. On 2026-12-27 it also posted a notice and the answer to an `off`. Merging by Hail has not been tried on a real host. Polling github.com with a GitHub App ran for about two days, from 2026-12-26 to 2026-12-28, in shadow mode on private repositories, as a transient systemd unit under a Linux user of its own, with a Postgres 17 container bound to 127.0.0.1. It stopped cleanly on SIGINT. The units in `deploy/systemd` ran on 2026-12-28 in an empty Ubuntu 24.04 container with systemd, by the steps of `docs/setup.md`, with an invented App and no agent signed in; they have not run on a real host. Webhooks from github.com, Windows, macOS and API-key mode have not been tried on a real host. There is no release, and nothing on this page should be read as a description of software you can run today.
+Pre-alpha. A worker runs the loop in shadow mode. Hail has read pull requests of a real repository on GitHub in shadow mode, reviewed and fixed them with real sessions of Claude Code and Codex, and sent nothing. The write calls of the GitHub adapter were tried on 2026-12-26 by a developer script on a private repository made for that. On 2026-12-27 and 2026-12-28 a live worker reviewed, pushed fixes and answered review comments with a real session of Grok, on a private repository made for that, and published its own checks. On 2026-12-27 it also posted a notice and the answer to an `off`. Merging by Hail has not been tried on a real host. Polling github.com with a GitHub App ran for about two days, from 2026-12-26 to 2026-12-28, in shadow mode on private repositories, as a transient systemd unit under a Linux user of its own, with a Postgres 17 container bound to 127.0.0.1. It stopped cleanly on SIGINT. The units in `deploy/systemd` ran on 2026-12-28 in an empty Ubuntu 24.04 container with systemd, by the steps of `docs/setup.md`, with an invented App and no agent signed in; they have not run on a real host. Webhooks from github.com, Windows, macOS and API-key mode have not been tried on a real host. There is no release.

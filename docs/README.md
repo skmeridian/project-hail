@@ -15,7 +15,7 @@ The documentation of Project Hail (HAIL: Human AI Loop). Hail is pre-alpha: `hai
 - [faq.md](faq.md): short answers to common questions.
 - [design-notes/failure-modes.md](design-notes/failure-modes.md): failure modes a bot of this kind must be designed for, and how Hail answers each.
 - [status.md](status.md): **what is confirmed to work, and what is not**: an evidence level, the backing test or document and the known limits for every part of Hail. Read this before relying on anything.
-- [roadmap.md](roadmap.md): what is planned for v0.1, v0.2 and v0.3, and the honest status of each item.
+- [roadmap.md](roadmap.md): what is planned for v0.1, v0.2 and v0.3, and the status of each item.
 
 ## Operating and configuring
 

@@ -44,15 +44,15 @@ Hail stops and posts one notice. A trusted person decides.
 
 ### What happens when it gets stuck?
 
-It stops and says so once: what stopped, why, and what you can do. It does not retry forever and it does not go quiet.
+It stops and says so once: what stopped, why, and what you can do. Retries are limited.
 
 ### Does it write code from issues?
 
-Not in v0.1, which works only on pull requests that already exist. Turning an opted-in issue into a pull request is planned for v0.2.
+Yes, on GitHub, once a repository switches it on. A maintainer puts a label on an issue; Hail plans the change, builds it and opens the pull request. It has been tested with an invented code host and has not built anything on the real GitHub. See [building.md](building.md).
 
 ### Is it only for GitHub?
 
-GitHub is the first and reference code host. Adapters for GitLab, Azure DevOps, Bitbucket and Gitea/Forgejo are planned behind the same interface and will be marked experimental until they have been verified against a live instance. One installation is meant to serve many repositories across several code hosts.
+GitHub is the first and reference code host. Adapters for GitLab, Azure DevOps, Bitbucket and Gitea/Forgejo are in the tree behind the same interface. They are experimental, have never run against a live instance, and `hail worker` does not use them yet. One installation is meant to serve many repositories across several code hosts.
 
 Not every code host has the same features. Commands are plain-text tags in comments, which every code host has. Consent defaults to a label where pull requests have labels and falls back to other policies where they do not.
 
@@ -111,7 +111,7 @@ Set `forges.<id>.polling.enabled`. A running worker then lists recently updated 
 
 ### Can a hostile pull request make the agent do something harmful?
 
-It can try. Pull request content is given to agents as quoted data, and only trusted people's text is treated as instruction. The design does not rely on the model resisting: agents hold no code-host credentials and cannot merge, approve or label. See the [threat model](threat-model.md), including what Hail does not defend against.
+It can try, and a model can be fooled. Pull request content is given to agents as quoted data, and only trusted people's text is treated as instruction. The design does not rely on the model resisting: agents hold no code-host credentials and cannot merge, approve or label. See the [threat model](threat-model.md), including what Hail does not defend against.
 
 ### Is my code sent to a model provider?
 

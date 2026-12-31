@@ -197,16 +197,16 @@ Hail measures usage per agent run (`UsageRecord`), marks estimates as estimates,
 
 ## Extension points
 
-| To add               | Implement                                                         | Notes                                                                                         |
-| -------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| A code host          | `CodeHost`, `WebhookSource`, `TokenProvider` over `HttpTransport` | Declare `ForgeCapabilities` honestly; the host uses a portable fallback for anything missing. |
-| An agent CLI         | `AgentRunner` (`plan`, `parser`, `classify`)                      | Pure: the adapter plans and parses, the host owns the process.                                |
-| A model API          | `InProcessRunner`                                                 | For any endpoint reachable over HTTP, including self-hosted models.                           |
-| An external reviewer | `ExternalReviewer` (`summon`, `verdictAt`, `isSilent`)            | `verdictAt` and `isSilent` are pure functions over `PrActivity`.                              |
-| A gate condition     | `GatePredicate`                                                   | Must declare its inputs and what an unreadable input means.                                   |
-| A consent mechanism  | A `ConsentPolicy` mode                                            | `label`, `reviewer`, `command` and `branch` are defined.                                      |
-| Scheduled work       | `TickTask`                                                        | Idempotent; safe to run late, twice or concurrently.                                          |
-| A job kind           | An entry in `JOB_KINDS` and `JOB_NEEDS`, and a `Handler`          | Kind names are a stable contract: add, never rename.                                          |
+| To add               | Implement                                                         | Notes                                                                                                               |
+| -------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| A code host          | `CodeHost`, `WebhookSource`, `TokenProvider` over `HttpTransport` | Declare in `ForgeCapabilities` only what the host supports; the host uses a portable fallback for anything missing. |
+| An agent CLI         | `AgentRunner` (`plan`, `parser`, `classify`)                      | Pure: the adapter plans and parses, the host owns the process.                                                      |
+| A model API          | `InProcessRunner`                                                 | For any endpoint reachable over HTTP, including self-hosted models.                                                 |
+| An external reviewer | `ExternalReviewer` (`summon`, `verdictAt`, `isSilent`)            | `verdictAt` and `isSilent` are pure functions over `PrActivity`.                                                    |
+| A gate condition     | `GatePredicate`                                                   | Must declare its inputs and what an unreadable input means.                                                         |
+| A consent mechanism  | A `ConsentPolicy` mode                                            | `label`, `reviewer`, `command` and `branch` are defined.                                                            |
+| Scheduled work       | `TickTask`                                                        | Idempotent; safe to run late, twice or concurrently.                                                                |
+| A job kind           | An entry in `JOB_KINDS` and `JOB_NEEDS`, and a `Handler`          | Kind names are a stable contract: add, never rename.                                                                |
 
 ## Further reading
 

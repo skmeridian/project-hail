@@ -1,7 +1,5 @@
 # Contributing to Project Hail
 
-Thank you for your interest in Hail. This page explains how to contribute and what to expect.
-
 Hail is pre-alpha and maintained by a single maintainer (see [GOVERNANCE.md](GOVERNANCE.md)). Reviews may take time.
 
 ## Before you start
@@ -38,7 +36,7 @@ pnpm test:db
 
 ## The rules
 
-[AGENTS.md](AGENTS.md) is the single source of engineering rules, for people and for AI coding agents alike. Read it before writing code. The short version:
+[AGENTS.md](AGENTS.md) is the single source of engineering rules, for people and for AI coding agents alike. Read it before writing code. In summary:
 
 - Strict TypeScript, no `any`, no default exports.
 - Pure logic separated from IO; every IO boundary behind an interface with an in-memory fake.
@@ -49,7 +47,7 @@ pnpm test:db
 
 ## Using AI coding agents
 
-Contributions written with the help of AI agents are welcome; this project is about them, after all. You are responsible for what you submit: read it, understand it, test it, and make sure you have the right to contribute it under the CLA.
+Contributions written with the help of AI agents are welcome. You are responsible for what you submit: read it, understand it, test it, and make sure you have the right to contribute it under the CLA.
 
 ## This is a public repository
 
