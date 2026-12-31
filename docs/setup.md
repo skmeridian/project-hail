@@ -10,7 +10,7 @@ Collect these items in one sitting. The GitHub steps need a person with permissi
 
 | Item             | Have ready                                                                                                                                              |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Host             | Ubuntu 24.04 with systemd, directly or as a WSL2 distribution. In WSL, the distribution name used below is exactly `Ubuntu`.                            |
+| Host             | Ubuntu 24.04 with systemd, directly or as a WSL2 distribution. For WSL2 on Windows see below this table.                                                |
 | GitHub           | An account that owns the repositories or manages its GitHub Apps; repository names; logins of trusted maintainers; one practice repository (see below). |
 | Agents           | The CLI programs to use and their subscription or API-key sign-in method. A person must complete browser-based sign-in as `hail-agent`.                 |
 | Postgres         | Docker on this host. This guide runs the pinned Postgres 17 image locally.                                                                              |
@@ -18,11 +18,47 @@ Collect these items in one sitting. The GitHub steps need a person with permissi
 | App              | The App's exact permissions, event subscriptions, private key, and install selection listed in step 7.                                                  |
 | Repository setup | Create the opt-in label and require pull requests and checks on the default branch.                                                                     |
 | SSH              | Only when the sign-in is done from another machine: a public key for that person, and a way to reach the host over SSH.                                 |
+| GitHub commands  | `gh`, the [GitHub command line](https://cli.github.com), signed in on any computer. Step 8 asks it for a few numbers.                                   |
 | Capacity         | Free disk for Hail's workspace and cache. If the machine has 10 GB of memory or less, set `jobs.concurrency: 1`.                                        |
 
 The **practice repository** is where Hail works first. It needs a small project whose tests run with one command, a CI workflow that runs them on pull requests, and one open pull request of a trusted maintainer with a small change. Nothing in it may matter to anybody.
 
-Hail refuses to start in WSL while it can reach Windows drives or programs. In WSL2, write this to `/etc/wsl.conf` inside Ubuntu (all settings are described in [Microsoft's documentation](https://learn.microsoft.com/windows/wsl/wsl-config)):
+### WSL2 on Windows
+
+Skip this on a machine that runs Ubuntu itself. This part has not been tried yet.
+
+First, in Windows, write the file `.wslconfig` in your user folder (`notepad $env:USERPROFILE\.wslconfig`; it must not end in `.txt`). It applies to every WSL distribution of that user:
+
+```ini
+[general]
+# Without this Ubuntu ends 15 seconds after its last window is closed, and Hail with it.
+instanceIdleTimeout=-1
+
+[wsl2]
+# CHANGE: what Linux may take. Without these lines it gets half of the memory and a disk of up to 1 TB.
+memory=10GB
+defaultVhdSize=107374182400
+```
+
+The disk limit is in bytes, here 100 GB, and counts only for a distribution that is installed afterwards. Then, in PowerShell as administrator:
+
+```powershell
+wsl --update
+wsl --shutdown
+wsl --install -d Ubuntu-24.04
+```
+
+On a computer that never had WSL the first two may say that it is not installed; that is fine. Restart Windows when it asks for it, open Ubuntu, and choose a user name and a password there. Only then look at the result in PowerShell:
+
+```powershell
+wsl -l -v
+```
+
+It shows the name of the distribution, and `2` has to stand behind it. **Where this guide says `Ubuntu` in a `wsl` command, use the name that it shows.** `wsl --shutdown` stops every distribution, so end other work there first.
+
+At 10 GB or less `jobs.concurrency` in step 8 stays at 1. A change of the file counts after `wsl --shutdown`. When WSL stops, Hail stops with it.
+
+Hail refuses to start in WSL while it can reach Windows drives or programs. Write this to `/etc/wsl.conf` inside Ubuntu, with `sudo nano /etc/wsl.conf` (all settings are described in [Microsoft's documentation](https://learn.microsoft.com/windows/wsl/wsl-config)):
 
 ```ini
 [boot]
@@ -36,7 +72,7 @@ enabled=false
 appendWindowsPath=false
 ```
 
-Then run `wsl --terminate Ubuntu` in Windows and open Ubuntu again. Ubuntu stops when nothing keeps it running and does not start before a person signs in to Windows; how to keep it running is up to the machine.
+Then run `wsl --terminate Ubuntu` in Windows and open Ubuntu again. From then on Windows drives such as `/mnt/c` are gone there; copy and paste still works. Ubuntu does not start before a person signs in to Windows and something opens it, for example a task in the Task Scheduler that runs `wsl -d Ubuntu -- true` at sign-in.
 
 ## 2. Machine
 
@@ -45,7 +81,7 @@ Hail needs Git 2.38 or newer, Node.js 22.14 or newer with Corepack at `/usr/bin/
 ```sh
 sudo apt-get update
 sudo apt-get upgrade -y
-sudo apt-get install -y ca-certificates curl gnupg git sudo openssh-server openssl docker.io postgresql-common
+sudo apt-get install -y ca-certificates curl gnupg git sudo bubblewrap openssl docker.io postgresql-common
 sudo install -d -m 0755 /etc/apt/keyrings
 curl -fsSL https://deb.nodesource.com/gpgkey/nodesource.gpg.key | sudo gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
 echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_24.x nodistro main" | sudo tee /etc/apt/sources.list.d/nodesource.list
@@ -53,8 +89,6 @@ sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
 sudo apt-get install -y nodejs postgresql-client-17
 sudo systemctl enable --now docker
 ```
-
-Install the agent CLIs that you chose with their makers' instructions, for all users of the machine: `/usr/local/bin` or `/usr/bin` must hold the program, and not somebody's home directory. Hail does not install them.
 
 ```sh
 uname -a
@@ -92,6 +126,7 @@ The agent account can walk through the work folder and not write in it: Hail ope
 **In WSL, or when you always work on the machine itself, skip the rest of this step** and use `sudo -iu hail-agent` in step 6. Otherwise set up public-key-only SSH access to `hail-agent`. Put the person's public key in a file on the host, then install it and set the SSH rule:
 
 ```sh
+sudo apt-get install -y openssh-server
 sudo install -d -m 0755 -o root -g root /etc/ssh/authorized_keys
 sudo install -m 0644 -o root -g root /path/to/key.pub /etc/ssh/authorized_keys/hail-agent
 sudoedit /etc/ssh/sshd_config.d/hail-agent.conf
@@ -145,7 +180,7 @@ sudo ln -sfn /opt/hail/dist/cli/main.js /usr/local/bin/hail
 hail --version
 ```
 
-A command of `hail` needs the settings of the service and has to run as its user. This helper does both, so that no password is on a command line:
+A command of `hail` needs the settings of the service and has to run as its user. This helper does both, so that no password is on a command line. From here on every command of Hail runs through it, as `sudo hail-admin ...`; a plain `hail` finds neither the database nor the settings:
 
 ```sh
 sudo install -m 0755 /dev/stdin /usr/local/sbin/hail-admin <<'EOF'
@@ -159,13 +194,13 @@ EOF
 
 ## 6. Sign in the agents
 
-Install the agent CLIs that you will use for all users of the machine. With npm, for the two that the configuration below names, in the versions that Hail was tried with:
+Install the agent CLIs that you will use for all users of the machine: `/usr/local/bin` or `/usr/bin` must hold the program, and not somebody's home directory. Hail does not install them. With npm, for the two that the configuration below names, in the versions that Hail was tried with:
 
 ```sh
 sudo npm install -g @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0
 ```
 
-This runs code of these packages as root, so name a version that you chose, also for a later update. Hail pauses an agent whose program is too old for it; `hail breaker list` shows that.
+This runs code of these packages as root, so name a version that you chose, also for a later update. Hail pauses an agent whose program is too old for it; `sudo hail-admin breaker list` shows that.
 
 Open a shell as `hail-agent`: `sudo -iu hail-agent` on the machine itself and in WSL, or `ssh hail-agent@HOST` from another machine, where `HOST` is the address of this one. The sign-in belongs to this account. It cannot read the App key under `/etc/hail`.
 
@@ -186,15 +221,40 @@ codex login status
 exit
 ```
 
+Codex runs what it is asked to run inside a sandbox, and the fixer of the configuration below needs one. Check that it starts, as `hail-agent`; this asks no model:
+
+```sh
+sudo -iu hail-agent codex sandbox -- sh -c 'echo the sandbox works'
+```
+
+When that fails on Ubuntu 24.04, its protection called AppArmor does not let `bubblewrap` make a sandbox yet. [Codex's documentation](https://developers.openai.com/codex/concepts/sandboxing) gives these commands for it; then try again:
+
+```sh
+sudo apt-get install -y apparmor-profiles apparmor-utils
+sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+When the sandbox still does not start, stop here and [ask for help](https://github.com/skmeridian/project-hail/discussions). Do not lower `min_enforcement` in step 8 to get around it. In WSL these commands may change nothing, because AppArmor may not run there.
+
 With an API key instead of a subscription, skip the sign-in and type the key into `/etc/hail/hail.env` in step 7. Do not put it in a command.
 
-**It worked when** each status command says that it is signed in, with the account you expect. `hail doctor` checks that the programs are there; it does not check the sign-in, so do not skip these two commands.
+**It worked when** each status command says that it is signed in, with the account you expect, and the last check prints `the sandbox works`. `hail doctor` checks that the programs are there; it does not check the sign-in, so do not skip these two commands.
 
 ## 7. GitHub App
 
-Create an App on the account that owns the repositories. Leave webhook activation off; this install uses polling. Install it only on the practice and intended repositories. Create label `hail` on each repository. Protect the default branch with a pull request requirement and required checks. Do not make the App an administrator or add it to a ruleset bypass list.
+Create an App on the account that owns the repositories:
 
-Hail does not sign its commits. Let a rule "Require signed commits" cover the default branch only, never all branches: GitHub would refuse what Hail pushes. With it on the default branch, set `merge.strategy: squash`, because GitHub signs that commit itself. `hail config check --online` finds such a rule.
+1. On GitHub choose your picture, then **Settings**; for an organisation **Your organizations**, and **Settings** beside it. Then **Developer settings**, **GitHub Apps**, **New GitHub App**.
+2. Give it a name of its own. As the homepage any address will do, such as that of your repository.
+3. Under Webhook take the mark out of **Active**; this install uses polling.
+4. Set the permissions of the table below.
+5. Choose **Only on this account**, then **Create GitHub App**. The next page shows the **App ID**, which step 8 needs, and makes the private key.
+6. Choose **Install App** at the side, **Install** beside the account, then **Only select repositories**: the practice repository first.
+
+Create label `hail` on each repository. Protect the default branch with a pull request requirement and required checks. Do not make the App an administrator or add it to a ruleset bypass list.
+
+Hail does not sign its commits. Let a rule "Require signed commits" cover the default branch only, never all branches: GitHub would refuse what Hail pushes. With it on the default branch, set `merge.strategy: squash`, because GitHub signs that commit itself. `sudo hail-admin config check --online` finds such a rule after step 9.
 
 Give the App these repository permissions; every other permission is **No access**:
 
@@ -227,7 +287,7 @@ In the last editor keep `HAIL_CONFIG_FILE=/etc/hail/hail.config.yaml` and add th
 
 Save the configuration below as `/etc/hail/hail.config.yaml`, then replace every `CHANGE` value. It is a complete shadow configuration for one GitHub repository. Begin with the practice repository.
 
-Hail knows accounts by number. These commands print the numbers; run them where the [GitHub command line](https://cli.github.com) is signed in, which need not be this machine:
+Hail knows accounts by number. These commands print the numbers; run them where the [GitHub command line](https://cli.github.com) is installed and signed in, which need not be this machine. For the first two a browser does too: open `https://api.github.com/users/LOGIN`, or `https://api.github.com/users/APP-NAME[bot]`, and read `id`.
 
 ```sh
 gh api users/LOGIN --jq .id
@@ -406,10 +466,6 @@ The watcher runs on this computer, so it cannot tell you that the computer is of
 
 To see the status in a browser, here or anywhere, follow [step 15](#15-the-website).
 
-### Not there yet
-
-- A second encrypted copy of the backup elsewhere is not built.
-
 ```sh
 sudo install -d -o hail -g hail -m 0700 /var/backups/hail
 sudo install -d -o root -g root -m 0755 /usr/local/lib/hail
@@ -419,7 +475,7 @@ sudo install -m 0644 /opt/hail/deploy/systemd/hail-backup.timer /etc/systemd/sys
 sudoedit /etc/hail/hail.env
 ```
 
-Add `HAIL_BACKUP_DIR=/var/backups/hail` to `hail.env`. Run it once by hand before enabling the watcher:
+Fill in the line that is there: `HAIL_BACKUP_DIR=/var/backups/hail`. Do not add a second one, because the last line counts, also an empty one. Run it once by hand before enabling the watcher:
 
 ```sh
 sudo systemctl start hail-backup.service
@@ -437,7 +493,7 @@ sudo install -m 0644 /opt/hail/deploy/systemd/hail-watch-test.service /etc/syste
 sudoedit /etc/hail/hail.env
 ```
 
-Add `HAIL_ALERT_COMMAND=/etc/hail/alert-command.json`. This example sends an e-mail through a mail service that takes a form over HTTPS, as Mailgun does. The key is in a file of its own that only root and `hail` can read, and not in the arguments:
+Fill in the line that is there: `HAIL_ALERT_COMMAND=/etc/hail/alert-command.json`. This example sends an e-mail through a mail service that takes a form over HTTPS, as Mailgun does. The key is in a file of its own that only root and `hail` can read, and not in the arguments:
 
 ```sh
 sudo install -o root -g root -m 0644 /dev/stdin /etc/hail/alert-command.json <<'EOF'
@@ -493,7 +549,7 @@ sudo systemctl enable --now hail-backup.timer hail-watch.timer
 sudo systemctl list-timers hail-backup.timer hail-watch.timer
 ```
 
-The optional sign-of-life command is configured separately as `HAIL_SIGN_OF_LIFE_COMMAND`, another root-owned JSON argument array. `hail-watch` runs `hail doctor --quick --json` every five minutes and reports confirmed problems by check id.
+The optional sign-of-life command goes into the line `HAIL_SIGN_OF_LIFE_COMMAND=` that is there, another root-owned JSON argument array. `hail-watch` runs `hail doctor --quick --json` every five minutes and reports confirmed problems by check id.
 
 **It worked when** a `.dump` file is non-empty, `readable` was printed, **the test message has arrived at the person who is to get it**, and both timers appear in `list-timers`.
 
@@ -535,7 +591,7 @@ sudo cat /etc/hail/restore-counts.sql | sudo docker exec -i hail-db psql -v ON_E
 sudo docker exec hail-db psql -U postgres -d postgres -c 'DROP DATABASE hail_restore;'
 ```
 
-The restore is good when both databases report the same table counts and last migration, apart from rows that Hail wrote after the dump. Backup scripts and restore notes are in [deployment](deployment.md).
+The restore is good when both databases report the same table counts and last migration, apart from rows that Hail wrote after the dump. Backup scripts and restore notes are in [deployment](deployment.md). A second, encrypted copy of the backup elsewhere is not built yet.
 
 ## 13. First pull request in shadow
 
@@ -602,7 +658,7 @@ repos:
 
 Then put the label `bot:build` on one small issue. A maintainer has to do it.
 
-**It worked when** `hail status` shows the issue, and after planning and building a pull request by Hail is open that names the issue. Without webhooks the first look can take a few minutes.
+**It worked when** `sudo hail-admin status` shows the issue, and after planning and building a pull request by Hail is open that names the issue. Without webhooks the first look can take a few minutes.
 
 ### Stop at once
 
@@ -792,9 +848,9 @@ Remove the `website` block from the settings, and the OAuth App at GitHub. `npx 
 
 ## 16. Daily use
 
-Run `hail doctor` after changes and inspect the service and timer states. Review `hail status` for an individual pull request and `hail breaker list` when an agent is paused. Use `hail tick` only for installations intentionally scheduled instead of running a worker continuously.
+Run `sudo hail-admin doctor` after changes and inspect the service and timer states. `sudo hail-admin status` shows all work, and with a name such as `'octo-org/widgets#1'` one pull request. `sudo hail-admin breaker list` says why an agent is paused. Use `sudo hail-admin tick` only for installations intentionally scheduled instead of running a worker continuously.
 
-**It worked when** `hail doctor` has no problem lines and both worker and timers are active.
+**It worked when** `sudo hail-admin doctor` has no problem lines and both worker and timers are active.
 
 ## 17. Update
 
@@ -804,6 +860,8 @@ Stopping waits for the running job, which can take as long as a run of an agent.
 sudo sh -c 'test -s /etc/hail/previous-version || git -C /opt/hail rev-parse HEAD > /etc/hail/previous-version'
 sudo systemctl start hail-backup.service &&
   sudo systemctl stop hail-watch.timer hail-worker@agent &&
+  if systemctl is-active -q hail-publish.timer; then sudo systemctl stop hail-publish.timer; fi &&
+  if systemctl is-active -q hail-site; then sudo systemctl stop hail-site; fi &&
   sudo git -C /opt/hail pull --ff-only &&
   sudo sh -c 'cd /opt/hail && corepack pnpm install --frozen-lockfile && corepack pnpm build && chmod 755 dist/cli/main.js' &&
   sudo hail-admin migrate &&
@@ -818,7 +876,12 @@ With the website, renew its database account as well. Without this it shows noth
 sudo docker exec -i hail-db psql -q -v ON_ERROR_STOP=1 -U postgres -d hail < /opt/hail/deploy/postgres/reader.sql
 ```
 
-Then restart `hail-site` when you use A. For B upload the site again from an updated copy, with `npx wrangler@4.177.0 deploy`.
+Then install its units again and start what you use, for A the first line and for B the second. For B also upload the site again from an updated copy, with `npx wrangler@4.177.0 deploy`.
+
+```sh
+sudo install -m 0644 /opt/hail/deploy/systemd/hail-site.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl start hail-site
+sudo install -m 0644 /opt/hail/deploy/systemd/hail-publish.service /opt/hail/deploy/systemd/hail-publish.timer /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl start hail-publish.timer
+```
 
 The scripts and units are copies, so install them again. This also sets the paths of step 9; if you changed a unit yourself, do that again:
 
@@ -860,7 +923,7 @@ Then install the scripts and units as above, from the old version, and start the
 | Backup check is missing                | Start `hail-backup.service` once and verify the dump with `pg_restore --list`.                                          |
 | Worker not active                      | Read `sudo journalctl -u hail-worker@agent --no-pager`.                                                                 |
 
-**It worked when** the failing check is resolved and a new `hail doctor` run has no problem line for it.
+**It worked when** the failing check is resolved and a new run of `sudo hail-admin doctor` has no problem line for it.
 
 ## 19. Removal
 

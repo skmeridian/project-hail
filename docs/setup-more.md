@@ -8,7 +8,7 @@ The worker supports other platforms in parts, but this setup does not claim a re
 
 ## WSL2
 
-The main setup assumes a WSL2 distribution named exactly `Ubuntu` in example commands, with systemd enabled. Hail refuses to start when Windows drives or programs are reachable. Configure WSL to disable automount and interop using Microsoft's documentation; Hail does not accept `workspace.accept_windows_access` in this safe install. Use `jobs.concurrency: 1` at 10 GB of memory or less. Paths and unit operations in the main page are within the Linux distribution.
+[Install Hail](setup.md#wsl2-on-windows) says how to install Ubuntu in WSL2. Hail refuses to start when Windows drives or programs are reachable; it does not accept `workspace.accept_windows_access` in this safe install. Use `jobs.concurrency: 1` at 10 GB of memory or less. Paths and unit operations in the main page are within the Linux distribution.
 
 ## More than one worker
 
@@ -32,4 +32,4 @@ The main guide uses polling and no inbound endpoint. Hail also has `hail serve`,
 
 ## Data and secrets
 
-A Postgres dump does not contain the App key, environment file, configuration, agent sign-ins, or work directories. Keep those under separate access controls. A second encrypted backup copy outside the host and an alert delivered from outside the host are not built yet. Before you restore the real database, read [what a restore loses](deployment.md#backup-and-watch).
+A Postgres dump does not contain the App key, environment file, configuration, agent sign-ins, or work directories. Keep those under separate access controls. A second encrypted backup copy outside the host is not built yet. Before you restore the real database, read [what a restore loses](deployment.md#backup-and-watch).
