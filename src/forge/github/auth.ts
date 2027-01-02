@@ -354,6 +354,21 @@ export class GitHubAppTokens implements TokenProvider {
     return field(field(json, "permissions"), "contents") === "write";
   }
 
+  /**
+   * What the App's installation for `repo` was granted: permission name to
+   * access level. Null when GitHub's answer does not say. It creates no token.
+   */
+  async grantedPermissions(repo: RepoRef): Promise<ReadonlyMap<string, string> | null> {
+    const { json } = await this.lookUp(repo);
+    const granted = field(json, "permissions");
+    if (typeof granted !== "object" || granted === null || Array.isArray(granted)) return null;
+    return new Map(
+      Object.entries(granted).filter((entry): entry is [string, string] => {
+        return typeof entry[1] === "string";
+      }),
+    );
+  }
+
   private lookUp(repo: RepoRef): Promise<HttpResponse> {
     const { owner, name } = splitGitHubSlug(repo.slug);
     return this.options.app.request({

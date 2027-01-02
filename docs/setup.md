@@ -72,7 +72,7 @@ enabled=false
 appendWindowsPath=false
 ```
 
-Then run `wsl --terminate Ubuntu` in Windows and open Ubuntu again. From then on Windows drives such as `/mnt/c` are gone there; copy and paste still works. Ubuntu does not start before a person signs in to Windows and something opens it, for example a task in the Task Scheduler that runs `wsl -d Ubuntu -- true` at sign-in.
+Then run `wsl --terminate Ubuntu` in Windows, with the name that `wsl -l -v` shows, and open Ubuntu again. From then on Windows drives such as `/mnt/c` are gone there; copy and paste still works. Ubuntu does not start before a person signs in to Windows and something opens it, for example a task in the Task Scheduler that runs `wsl -d Ubuntu -- true` at sign-in.
 
 ## 2. Machine
 
@@ -435,6 +435,17 @@ sudo hail-admin doctor
 
 ## 11. Services
 
+In WSL only, first turn off the starter for Windows programs. WSL registers it at every start, also with the `[interop]` lines of step 1, and the worker refuses to start while it is on. The unit turns it off for every distribution that runs in WSL:
+
+```sh
+sudo install -m 0644 /opt/hail/deploy/systemd/hail-wsl-interop.service /etc/systemd/system/hail-wsl-interop.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now hail-wsl-interop.service
+head -n 1 /proc/sys/fs/binfmt_misc/WSLInterop
+```
+
+**It worked when** the last command prints `disabled`. Keep the `[interop]` lines: without them a Windows program can still be started through `/init`.
+
 Install the worker template from this build and start the agent-capability worker.
 
 ```sh
@@ -553,7 +564,7 @@ The optional sign-of-life command goes into the line `HAIL_SIGN_OF_LIFE_COMMAND=
 
 **It worked when** a `.dump` file is non-empty, `readable` was printed, **the test message has arrived at the person who is to get it**, and both timers appear in `list-timers`.
 
-Then restart the machine once (`sudo reboot`; in WSL `wsl --terminate Ubuntu` in Windows, then open Ubuntu again). **It worked when** `sudo docker ps` shows `hail-db`, `systemctl is-active hail-worker@agent hail-backup.timer hail-watch.timer` says `active` three times, and the doctor has no problem lines after three minutes, all without your help.
+Then restart the machine once (`sudo reboot`; in WSL `wsl --terminate Ubuntu` in Windows, with the name that `wsl -l -v` shows, then open Ubuntu again). **It worked when** `sudo docker ps` shows `hail-db`, `systemctl is-active hail-worker@agent hail-backup.timer hail-watch.timer` says `active` three times, and the doctor has no problem lines after three minutes, all without your help.
 
 Test a restore in an empty database of the same Postgres major version. Create the empty database, copy a finished dump into the container, and restore it:
 
@@ -945,6 +956,7 @@ sudo install -m 0644 hail-worker@.service hail-backup.service hail-backup.timer 
 sudo install -m 0644 hail-worker-run-as.conf /etc/systemd/system/hail-worker@agent.service.d/run-as.conf
 sudo sed -i 's#^ReadWritePaths=.*#ReadWritePaths=/home/hail-agent /var/lib/hail /var/lib/hail-signin#' /etc/systemd/system/hail-worker@agent.service.d/run-as.conf
 sudo systemctl daemon-reload
+if systemctl is-enabled -q hail-wsl-interop.service; then sudo install -m 0644 hail-wsl-interop.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl restart hail-wsl-interop.service; fi
 sudo systemctl start hail-worker@agent hail-watch.timer
 ```
 
@@ -984,7 +996,8 @@ With the website, [switch it off](#switch-it-off) first. Stop timers and workers
 
 ```sh
 sudo systemctl disable --now hail-worker@agent hail-backup.timer hail-watch.timer
-sudo rm -f /etc/systemd/system/hail-worker@.service /etc/systemd/system/hail-backup.service /etc/systemd/system/hail-backup.timer /etc/systemd/system/hail-watch.service /etc/systemd/system/hail-watch.timer /etc/systemd/system/hail-watch-test.service
+if systemctl is-enabled -q hail-wsl-interop.service; then sudo systemctl disable hail-wsl-interop.service; fi
+sudo rm -f /etc/systemd/system/hail-wsl-interop.service /etc/systemd/system/hail-worker@.service /etc/systemd/system/hail-backup.service /etc/systemd/system/hail-backup.timer /etc/systemd/system/hail-watch.service /etc/systemd/system/hail-watch.timer /etc/systemd/system/hail-watch-test.service
 sudo rm -rf /etc/systemd/system/hail-worker@agent.service.d
 sudo systemctl daemon-reload
 sudo systemctl reset-failed 'hail-*'

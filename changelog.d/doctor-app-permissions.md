@@ -1,0 +1,1 @@
+Fixed: `hail doctor` compares all permissions of a GitHub App with what the mode of each repository needs. Before, it warned for every App that `read` was not shown, and it never named a missing permission for posting or checks.

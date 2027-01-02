@@ -1,0 +1,16 @@
+# Linux only, for Ubuntu in WSL. WSL registers a starter for Windows programs at every start, also with
+# [interop] enabled=false in /etc/wsl.conf. Hail's worker refuses to start
+# while it is on. This turns it off for every distribution that runs in WSL.
+[Unit]
+Description=Turn off the WSL starter for Windows programs
+ConditionVirtualization=wsl
+After=systemd-binfmt.service binfmt-support.service
+Before=hail-worker@agent.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for n in WSLInterop WSLInterop-late; do f="/proc/sys/fs/binfmt_misc/$$n"; if [ -e "$$f" ]; then echo 0 > "$$f" || exit 1; fi; done'
+
+[Install]
+WantedBy=multi-user.target

@@ -1,5 +1,10 @@
 # Working notes
 
+## 2027-01-02: First findings of a clean installation in WSL
+
+- `hail doctor` never showed `read` for a GitHub App, so step 10 of the guide could not pass without an unlisted warning. It now compares all permissions of the installation with the permission sets in `GITHUB_TOKEN_PERMISSIONS`.
+- WSL 3.0.5 registers `WSLInterop` at every start of its virtual machine, whatever `/etc/wsl.conf` says. `hail-wsl-interop.service` turns it off, and the start check also reads `[interop] enabled` from `/etc/wsl.conf`, because `/init` can be called without the starter. The unit has not run in WSL yet.
+
 ## 2026-12-30: Encrypted backup copy
 
 - Wired `backup-copy.mjs` after a successful systemd dump. `hail doctor` checks its local record, copied dump timestamp and sign-in certificate expiry, including in quick runs when configured. The Azure path has only been tested against an invented server; it has never been run against Azure.

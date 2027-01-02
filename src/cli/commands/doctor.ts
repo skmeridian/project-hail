@@ -425,11 +425,11 @@ export function installation(
           continue;
         }
         const shown =
-          look.contentsWrite === undefined
+          look.appUses === undefined
             ? look.reach === undefined
               ? {}
               : grantsFromToken(look.reach, look.mergeSettings === true)
-            : grantsFromApp(look.contentsWrite);
+            : grantsFromApp(look.appUses);
         facts.push({
           kind: "look",
           forgeId,

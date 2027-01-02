@@ -5,6 +5,7 @@ import { configFor, routeRepo } from "../../config/resolve.js";
 import type { ForgeConfig, HailConfig, RepoConfig } from "../../config/types.js";
 import type { Clock, Logger } from "../../core/types.js";
 import {
+  GITHUB_TOKEN_PERMISSIONS,
   GitHubPatTokens,
   createGitHubAppTokens,
   githubApiHeaders,
@@ -105,6 +106,8 @@ interface GitHubTokenSet {
   readonly rerun?: TokenProvider;
   /** For an App: whether its installation grants to write contents. A personal token is asked about by the adapter. */
   readonly mayWriteContents?: (repo: RepoRef) => Promise<boolean>;
+  /** For an App: what its installation was granted, or null when GitHub did not say. */
+  readonly grantedPermissions?: (repo: RepoRef) => Promise<ReadonlyMap<string, string> | null>;
 }
 
 /**
@@ -166,6 +169,7 @@ async function githubTokens(
       appTransport: tokens.appTransport(),
       ...(forge.allow_ci_reruns ? { rerun: tokens.forUse("ci-rerun") } : {}),
       mayWriteContents: (repo) => tokens.mayWriteContents(repo),
+      grantedPermissions: (repo) => tokens.grantedPermissions(repo),
     };
   }
   if (auth.type === "token") {
@@ -359,8 +363,27 @@ export interface ShownAccess {
   readonly reach?: "writes" | "reads-only" | "unproven";
   /** Whether that answer included the merge settings. */
   readonly mergeSettings?: boolean;
-  /** An App whose installation could be read: whether contents is write. */
-  readonly contentsWrite?: boolean;
+  /** An App whose installation could be read: which uses its permissions cover. Null: GitHub did not say. */
+  readonly appUses?: AppUses | null;
+}
+
+/** The uses of a token that an App's permissions cover. */
+export type AppUses = Readonly<Record<"read" | "post" | "git-push" | "write" | "checks", boolean>>;
+
+/** GitHub refuses a token when one permission is missing, so a use needs all of its own. */
+function appUses(granted: ReadonlyMap<string, string>): AppUses {
+  const covers = (use: keyof AppUses): boolean =>
+    Object.entries(GITHUB_TOKEN_PERMISSIONS[use]).every(([name, level]) => {
+      const has = granted.get(name);
+      return has === "write" || has === "admin" || (level === "read" && has === "read");
+    });
+  return {
+    read: covers("read"),
+    post: covers("post"),
+    "git-push": covers("git-push"),
+    write: covers("write"),
+    checks: covers("checks"),
+  };
 }
 
 /** Sign-in failed closed (hidden or forbidden), as opposed to no answer at all. */
@@ -384,9 +407,10 @@ export async function shownAccess(
   } catch {
     return { signedIn: "unreadable" };
   }
-  if (tokens.mayWriteContents !== undefined) {
+  if (tokens.grantedPermissions !== undefined) {
     try {
-      return { signedIn: "yes", contentsWrite: await tokens.mayWriteContents(repo) };
+      const granted = await tokens.grantedPermissions(repo);
+      return { signedIn: "yes", appUses: granted === null ? null : appUses(granted) };
     } catch (error) {
       return { signedIn: refused(error) ? "no" : "unreadable" };
     }

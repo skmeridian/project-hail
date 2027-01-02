@@ -118,6 +118,13 @@ describe("the files under deploy/", () => {
     assert.match(read("systemd", "hail-watch-test.service"), /--test/u);
   });
 
+  it("turns the WSL starter for Windows programs off before the agent worker starts", () => {
+    const unit = read("systemd", "hail-wsl-interop.service");
+    assert.match(unit, /^ConditionVirtualization=wsl$/mu);
+    assert.match(unit, /^Before=hail-worker@agent\.service$/mu);
+    assert.match(unit, /for n in WSLInterop WSLInterop-late;.*echo 0 > "\$\$f" \|\| exit 1/u);
+  });
+
   it("runs the encrypted copy only after a successful nightly dump and leaves it off by default", () => {
     const service = serviceSettings(read("systemd", "hail-backup.service"));
     assert.deepEqual(service.get("ExecStart"), [
