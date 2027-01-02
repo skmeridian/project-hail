@@ -69,6 +69,8 @@ const polling = z
     enabled: z.boolean().default(false),
     interval: duration.default("2m"),
     lookback: duration.default("1h"),
+    /** Without webhooks: how soon a merge that waits for checks asks for them again. */
+    checks_interval: duration.default("5m"),
   })
   .prefault({});
 

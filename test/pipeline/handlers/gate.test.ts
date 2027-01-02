@@ -381,6 +381,24 @@ describe("run.merge handler: the gate", () => {
     assert.equal(notices(repeat.queued).length, 1, "one notice per (reason, head)");
   });
 
+  it("park: without webhooks a wait for checks looks again sooner, and passes once they are green", async () => {
+    const s = scene((h) => (h.world.checks = "pending"), withExecutor);
+    assert.ok(s.h.settings !== null);
+    s.h.settings = { ...s.h.settings, checksLookMs: 5 * MINUTE };
+    const start = s.h.clock.now().getTime();
+    for (const minutes of [5, 10]) {
+      await s.run();
+      const [wait] = await s.h.waits.list(s.key);
+      assert.equal(wait?.reason, "checks-pending");
+      assert.equal(wait.expiresAt?.getTime(), start + minutes * MINUTE);
+      assert.equal(wait.followUp?.kind, "run.merge");
+      s.h.clock.advance(5 * MINUTE);
+      await s.h.waits.clear(s.key);
+    }
+    s.h.world.checks = "green";
+    assert.equal((await s.run()).job.outcome?.reason, "gate-pass");
+  });
+
   it("wait: a failed read is looked at again soon, bounded from the first evaluation, then one notice", async () => {
     const s = scene((h) => (h.world.secrets = "unreadable"));
     const start = s.h.clock.now().getTime();

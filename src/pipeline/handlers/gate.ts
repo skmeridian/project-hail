@@ -20,7 +20,7 @@ import type { Blocker, GateResult, Notice } from "../types.js";
 import { THREADS_FIRST, fixedBeforeThreads } from "./advisoryFix.js";
 import { askForApproval, onlyApprovalsMissing } from "./approvalNotice.js";
 import { NOTICE_EFFECT, baseTipOf, ignore, isOutcome, stopJob } from "./common.js";
-import type { StagePolicy } from "./deps.js";
+import type { RepoSettings, StagePolicy } from "./deps.js";
 import { isDone, recordFact, standingRow } from "./effect.js";
 import type { GateAdvisory, GateDeps, GateFacts } from "./gateFacts.js";
 import { factsOrTakeBack, showClear } from "./clearCheck.js";
@@ -59,11 +59,14 @@ const WAIT_RETRY_MS = 5 * 60_000;
 /**
  * How soon a parked gate looks again by itself, and an external review that
  * waits for an answer polling does not report. Events wake them at once; this
- * look is for events that got lost and for polling, which reports no checks.
+ * look is for events that got lost. Where no webhook reports the checks, a gate
+ * that waits for them looks sooner (`checksLookMs`).
  * An hour, because a look costs about 20 to 25 requests on GitHub: 100 parked
  * pull requests then use half of its usual limit of 5,000 an hour.
  */
 export const PARK_LOOK_MS = 60 * 60_000;
+/** The stops that end when a check reports. */
+const CHECK_WAITS: ReadonlySet<string> = new Set(["checks-pending", "checks-missing"]);
 
 /** The condition `host-rules` waits for people to approve the current head. */
 const APPROVALS_MISSING = "approvals-missing";
@@ -372,6 +375,9 @@ async function evaluate(
     threadKey,
     head,
     retryTag: target.settings.tags.retry,
+    ...(target.settings.checksLookMs === undefined
+      ? {}
+      : { checksLookMs: target.settings.checksLookMs }),
     stages: deps.stages(target.repo),
     baseTip: () => baseTipOf(target, target.pull),
     canMerge,
@@ -478,7 +484,7 @@ async function advise(
   }
 }
 
-interface ActOn {
+interface ActOn extends Pick<RepoSettings, "checksLookMs"> {
   /** Applies the repository's notice templates to a stop notice. */
   notice(notice: Notice): Notice;
   /** Told when the loop waits for a person at one of its limits instead of taking the next step. */
@@ -605,7 +611,10 @@ async function act(
         return refuse(gateBlockedNotice(on, [unbounded(blocker)]));
       // A park is taken up again at its next look, a wait by its own job. The limit is on record
       // (`waitSince`), so however often the gate looks, the stop still ends at the same time.
-      const look = new Date(deps.clock.now().getTime() + PARK_LOOK_MS);
+      const soonest = CHECK_WAITS.has(blocker.reason) ? on.checksLookMs : undefined;
+      const look = new Date(
+        deps.clock.now().getTime() + Math.min(soonest ?? PARK_LOOK_MS, PARK_LOOK_MS),
+      );
       const parked = decision.kind === "park" && look < blocker.expiresAt;
       await park(blocker.reason, parked ? look : blocker.expiresAt);
       // Asked for during any quiet stop: the result is then there when the other condition holds.

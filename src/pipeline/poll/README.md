@@ -118,7 +118,7 @@ A listing longer than the adapter's page limit fails the poll: 5,000 open pull r
 
 ## Not covered
 
-- Pushes to branches, check results and workflow runs are not synthesised. Waits on checks are swept by their own deadline tick.
+- Pushes to branches, check results and workflow runs are not synthesised. Without webhooks a merge that waits for checks looks again every `polling.checks_interval`.
 - A pull request opened and closed between two polls is never seen.
 - Something changed and changed back between two polls is not seen.
 
