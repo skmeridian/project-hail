@@ -207,6 +207,9 @@ export function composeHandlerDeps(input: HandlerDepsInput): HandlerDeps {
         isListedBotAuthor: (actor) =>
           settings.trust.bot_authors.some((entry) => entry.id === actor.id),
       },
+      ...(forge.webhook.enabled
+        ? {}
+        : { checksLookMs: Math.max(60_000, parseDuration(forge.polling.checks_interval)) }),
       ...(byRole === undefined ? {} : { optInByRole: byRole }),
       authz: authz.command,
       externalReviewerIds: externalReviewerIds(config, settings),

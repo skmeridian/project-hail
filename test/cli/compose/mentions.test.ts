@@ -62,3 +62,16 @@ it("lets no other bot opt a pull request in, even from the account of a maintain
   assert.deepEqual(may("1001"), [true, true]);
   assert.deepEqual(may("1002"), [false, false]);
 });
+
+it("looks for check results at the interval of the polling, and only where no webhook reports them", () => {
+  const base = minimal();
+  const main = (base["forges"] as Record<string, object>)["main"];
+  const look = (more: object) =>
+    compose(parseConfig({ ...base, forges: { main: { ...main, ...more } } })).settingsFor(WIDGETS)
+      ?.checksLookMs;
+  const webhook = { enabled: false };
+  assert.equal(look({}), undefined);
+  assert.equal(look({ webhook, polling: { enabled: true } }), 300_000);
+  assert.equal(look({ webhook, polling: { enabled: true, checks_interval: "10m" } }), 600_000);
+  assert.equal(look({ webhook, polling: { enabled: true, checks_interval: "1s" } }), 60_000);
+});

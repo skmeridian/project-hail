@@ -724,7 +724,8 @@
           "properties": {
             "enabled": { "default": false, "type": "boolean" },
             "interval": { "default": "2m", "$ref": "#/$defs/__schema3" },
-            "lookback": { "default": "1h", "$ref": "#/$defs/__schema3" }
+            "lookback": { "default": "1h", "$ref": "#/$defs/__schema3" },
+            "checks_interval": { "default": "5m", "$ref": "#/$defs/__schema3" }
           },
           "additionalProperties": false
         },

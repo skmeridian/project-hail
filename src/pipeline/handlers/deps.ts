@@ -265,6 +265,8 @@ export const DEFAULT_COMMAND_TAG_SET: CommandTagSet = {
  * never read configuration themselves and never read it from a pull request.
  */
 export interface RepoSettings {
+  /** How soon a gate that waits for checks looks again. Present only where no webhook reports them. */
+  readonly checksLookMs?: number;
   readonly consent: ConsentPolicy;
   /** The identity questions consent asks; used when command consent is refreshed. */
   readonly consentContext: ConsentContext;
