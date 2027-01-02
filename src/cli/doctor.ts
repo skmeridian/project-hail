@@ -602,9 +602,18 @@ export function grantsFromToken(
   return { read: true };
 }
 
-/** What an App installation showed about contents. Read, post and checks stay unshown. */
-export function grantsFromApp(contentsWrite: boolean): Partial<Record<Need, boolean>> {
-  return contentsWrite ? { push: true } : { push: false, merge: false };
+/** What an App's permissions cover, by need. Null: the host did not say, so nothing is shown. */
+export function grantsFromApp(
+  uses: Readonly<Record<"read" | "post" | "git-push" | "write" | "checks", boolean>> | null,
+): Partial<Record<Need, boolean>> {
+  if (uses === null) return {};
+  return {
+    read: uses.read,
+    post: uses.post,
+    push: uses["git-push"],
+    merge: uses.write,
+    checks: uses.checks,
+  };
 }
 
 /** One agent CLI, or the fact that none is configured. */

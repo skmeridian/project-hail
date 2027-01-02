@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { describe, it } from "node:test";
 
-import { composeForges, requestBudgets } from "../../../src/cli/compose/forges.js";
+import { shownAccess, composeForges, requestBudgets } from "../../../src/cli/compose/forges.js";
 import { composeSecrets } from "../../../src/cli/compose/secrets.js";
 import { parseConfig } from "../../../src/config/parse.js";
 import type { ForgeConfig, HailConfig } from "../../../src/config/types.js";
@@ -484,5 +484,83 @@ describe("composed forges: re-running CI", () => {
       "GET /repos/octo-org/widgets/actions/runs",
       "POST /repos/octo-org/widgets/actions/runs/900/rerun-failed-jobs",
     ]);
+  });
+});
+
+describe("what the permissions of a GitHub App show", () => {
+  const READ = {
+    metadata: "read",
+    contents: "read",
+    pull_requests: "read",
+    issues: "read",
+    checks: "read",
+    statuses: "read",
+    actions: "read",
+  };
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const config = parseConfig(
+    minimal({
+      forges: {
+        main: {
+          kind: "github",
+          auth: { type: "app", app_id: 4242, private_key: "${env:APP_KEY}" },
+          bot_id: "4000",
+          webhook: { secret: "${env:HOOK}" },
+        },
+      },
+    }),
+  );
+  const shown = async (permissions: unknown) => {
+    const asked: string[] = [];
+    const clock = new FakeClock();
+    const access = await shownAccess(
+      "main",
+      config,
+      { forgeId: "main", slug: "octo-org/widgets" },
+      {
+        secrets: composeSecrets(config, {
+          env: {
+            HOOK: env.HOOK,
+            APP_KEY: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+          },
+          files: new FakeConfigFiles({}),
+          now: () => clock.now(),
+        }),
+        fetch: (url, init) => {
+          asked.push(`${init.method ?? "GET"} ${new URL(url).pathname}`);
+          return Promise.resolve({
+            status: 200,
+            headers: { forEach: (callback) => void callback("application/json", "content-type") },
+            text: () => Promise.resolve(JSON.stringify({ id: 9, permissions })),
+          });
+        },
+        clock,
+        log: new MemoryLogger(),
+      },
+    );
+    assert.deepEqual(asked, ["GET /repos/octo-org/widgets/installation"]);
+    return access;
+  };
+  const uses = { read: true, post: false, "git-push": false, write: false, checks: false };
+
+  it("shows read for an App that can only read", async () => {
+    assert.deepEqual(await shown(READ), { signedIn: "yes", appUses: uses });
+  });
+
+  it("shows read, posting and pushing for an App that may write", async () => {
+    const granted = { ...READ, contents: "write", issues: "write", pull_requests: "write" };
+    assert.deepEqual(await shown(granted), {
+      signedIn: "yes",
+      appUses: { ...uses, post: true, "git-push": true, write: true },
+    });
+  });
+
+  it("does not show read when one of its permissions is missing", async () => {
+    const granted = Object.fromEntries(Object.entries(READ).filter(([name]) => name !== "actions"));
+    assert.deepEqual(await shown(granted), { signedIn: "yes", appUses: { ...uses, read: false } });
+  });
+
+  it("shows nothing when the host does not name the permissions", async () => {
+    assert.deepEqual(await shown(undefined), { signedIn: "yes", appUses: null });
   });
 });

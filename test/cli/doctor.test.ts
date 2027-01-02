@@ -660,8 +660,15 @@ describe("doctor judgements", () => {
     });
     assert.deepEqual(grantsFromToken("writes", true), { read: true, push: true, merge: true });
     assert.deepEqual(grantsFromToken("unproven", false), { read: true });
-    assert.deepEqual(grantsFromApp(true), { push: true });
-    assert.deepEqual(grantsFromApp(false), { push: false, merge: false });
+    const appUses = { read: true, post: false, "git-push": true, write: false, checks: false };
+    assert.deepEqual(grantsFromApp(appUses), {
+      read: true,
+      post: false,
+      push: true,
+      merge: false,
+      checks: false,
+    });
+    assert.deepEqual(grantsFromApp(null), {});
     const warning = judgeForges([
       {
         kind: "look",
@@ -669,7 +676,7 @@ describe("doctor judgements", () => {
         repo: "octo-org/widgets",
         needs: ["read", "post"],
         signedIn: "yes",
-        shown: grantsFromApp(true),
+        shown: grantsFromToken("unproven", false),
       },
     ]);
     assert.equal(warning[0]?.level, "warning");

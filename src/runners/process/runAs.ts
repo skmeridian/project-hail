@@ -204,7 +204,7 @@ export function windowsAccessSentence(
   const risk = report.driveReadable !== false || report.interopEnabled !== false;
   if (!risk) return null;
   const sentence =
-    "WSL lets agents read mounted Windows drives or start Windows programs. In /etc/wsl.conf set [automount] enabled=false and [interop] enabled=false and appendWindowsPath=false; to accept this access, set workspace.accept_windows_access to true";
+    "WSL lets agents read mounted Windows drives or start Windows programs. In /etc/wsl.conf set [automount] enabled=false and [interop] enabled=false and appendWindowsPath=false, and enable hail-wsl-interop.service from deploy/systemd; then run wsl --terminate for this distribution in Windows, because WSL reads the file only at its start. To accept this access, set workspace.accept_windows_access to true";
   return { kind: accepted ? "warn" : "refuse", sentence };
 }
 
@@ -528,8 +528,34 @@ export function runAsRefusal(report: ProbeReport): string | null {
 }
 
 /**
+ * Whether `/etc/wsl.conf` switches the channel to Windows off. WSL has it on
+ * when nothing is said. Stricter than WSL's own reader: quotes, a line that
+ * goes on in the next one, a comment behind the value and a second, different
+ * value all count as on.
+ */
+function interopOffInConfig(text: string): boolean {
+  let section = "";
+  let off = false;
+  for (const raw of text.split(/\r?\n/u)) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    if (/["\\]/u.test(line)) return false;
+    if (line.startsWith("[")) {
+      section = (/^\[([a-z][a-z0-9]*)\]$/iu.exec(line)?.[1] ?? "").toLowerCase();
+      continue;
+    }
+    if (section !== "interop" || !/^enabled\b/iu.test(line)) continue;
+    if (!/^enabled[ \t]*=[ \t]*false$/iu.test(line)) return false;
+    off = true;
+  }
+  return off;
+}
+
+/**
  * Whether Linux can start Windows programs under WSL. Two entries can switch
- * it on, so one that is off says nothing about the other. Null: not known.
+ * the starter on, so one that is off says nothing about the other. With both
+ * off `/init` can still be called by its path, so `/etc/wsl.conf` has to
+ * switch the channel to Windows off too. Null: not known.
  *
  * @param read the text of one file, or null when it does not exist
  */
@@ -544,6 +570,12 @@ export async function windowsInterop(
     } catch {
       enabled = null;
     }
+  }
+  try {
+    const config = await read("/etc/wsl.conf");
+    if (config === null || !interopOffInConfig(config)) return true;
+  } catch {
+    enabled = null;
   }
   return enabled;
 }

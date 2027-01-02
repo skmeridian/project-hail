@@ -1,0 +1,2 @@
+Fixed: In WSL the worker refused to start although the guide was followed, because WSL registers its starter for Windows programs at every start. The new unit `hail-wsl-interop.service` turns it off; step 11 of the guide installs it.
+Security: In WSL the worker also checks that `/etc/wsl.conf` has `enabled=false` under `[interop]`. An installation without it is refused at start unless `workspace.accept_windows_access` is set.

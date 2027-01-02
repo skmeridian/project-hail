@@ -695,6 +695,7 @@ describe("what the start check of the agent user refuses", () => {
     const said =
       (first: string | null | Error, late: string | null | Error) =>
       (file: string): Promise<string | null> => {
+        if (file === "/etc/wsl.conf") return Promise.resolve("[interop]\nenabled=false\n");
         const answer = file.endsWith("-late") ? late : first;
         return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
       };
@@ -703,5 +704,31 @@ describe("what the start check of the agent user refuses", () => {
     assert.equal(await windowsInterop(said("disabled\n", new Error("no"))), null);
     assert.equal(await windowsInterop(said("disabled\n", null)), false);
     assert.equal(await windowsInterop(said(null, null)), false);
+  });
+
+  it("wants the channel to Windows off in wsl.conf too, because /init can be called directly", async () => {
+    const off = (config: string | null) =>
+      windowsInterop((file) => Promise.resolve(file === "/etc/wsl.conf" ? config : "disabled\n"));
+    assert.equal(
+      await off("[boot]\r\nsystemd=true\r\n[Interop]\r\nEnabled = FALSE\r\n# on\r\n"),
+      false,
+    );
+    for (const on of [
+      null,
+      "",
+      "[interop]\nappendWindowsPath=false\n",
+      "[interop]\n# enabled=false\n",
+      "[interop]\nenabled=true\n",
+      "[interop]\nenabled=false\nenabled=true\n",
+      "[automount]\nenabled=false\n",
+      "[interop ]\nenabled=false\n",
+      "[interop]\nenabled=false # off\n",
+      '[interop]\nenabled="false"\n',
+      "[interop]\nappendWindowsPath=x\\\nenabled=false\n",
+    ])
+      assert.equal(await off(on), true, String(on));
+    const unread = (file: string): Promise<string | null> =>
+      file === "/etc/wsl.conf" ? Promise.reject(new Error("no")) : Promise.resolve(null);
+    assert.equal(await windowsInterop(unread), null);
   });
 });
