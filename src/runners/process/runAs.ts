@@ -204,7 +204,7 @@ export function windowsAccessSentence(
   const risk = report.driveReadable !== false || report.interopEnabled !== false;
   if (!risk) return null;
   const sentence =
-    "WSL lets agents read mounted Windows drives or start Windows programs. In /etc/wsl.conf set [automount] enabled=false and [interop] enabled=false and appendWindowsPath=false, and enable hail-wsl-interop.service from deploy/systemd; to accept this access, set workspace.accept_windows_access to true";
+    "WSL lets agents read mounted Windows drives or start Windows programs. In /etc/wsl.conf set [automount] enabled=false and [interop] enabled=false and appendWindowsPath=false, and enable hail-wsl-interop.service from deploy/systemd; then run wsl --terminate for this distribution in Windows, because WSL reads the file only at its start. To accept this access, set workspace.accept_windows_access to true";
   return { kind: accepted ? "warn" : "refuse", sentence };
 }
 
@@ -527,20 +527,25 @@ export function runAsRefusal(report: ProbeReport): string | null {
   return null;
 }
 
-/** Whether `/etc/wsl.conf` switches the channel to Windows off. WSL has it on when nothing is said. */
+/**
+ * Whether `/etc/wsl.conf` switches the channel to Windows off. WSL has it on
+ * when nothing is said. Stricter than WSL's own reader: quotes, a line that
+ * goes on in the next one, a comment behind the value and a second, different
+ * value all count as on.
+ */
 function interopOffInConfig(text: string): boolean {
   let section = "";
   let off = false;
   for (const raw of text.split(/\r?\n/u)) {
-    const line = raw.replace(/#.*$/u, "").trim();
-    const header = /^\[(.*)\]$/u.exec(line)?.[1];
-    if (header !== undefined) {
-      section = header.trim().toLowerCase();
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    if (/["\\]/u.test(line)) return false;
+    if (line.startsWith("[")) {
+      section = (/^\[([a-z][a-z0-9]*)\]$/iu.exec(line)?.[1] ?? "").toLowerCase();
       continue;
     }
-    const value = /^enabled\s*=\s*(.*)$/iu.exec(line)?.[1];
-    if (section !== "interop" || value === undefined) continue;
-    if (value.toLowerCase() !== "false") return false;
+    if (section !== "interop" || !/^enabled\b/iu.test(line)) continue;
+    if (!/^enabled[ \t]*=[ \t]*false$/iu.test(line)) return false;
     off = true;
   }
   return off;

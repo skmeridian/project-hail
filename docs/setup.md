@@ -444,7 +444,7 @@ sudo systemctl enable --now hail-wsl-interop.service
 head -n 1 /proc/sys/fs/binfmt_misc/WSLInterop
 ```
 
-**It worked when** the last command prints `disabled`. Keep the `[interop]` lines: without them a Windows program can still be started through `/init`.
+**It worked when** the last command prints `disabled`. Keep the `[interop]` lines: without them a Windows program can still be started through `/init`. WSL reads `/etc/wsl.conf` only at its start, so after a change of that file run `wsl --terminate` in Windows first.
 
 Install the worker template from this build and start the agent-capability worker.
 
@@ -684,6 +684,18 @@ The permissions for configured write operations are `Pull requests: write` for p
 3. Enable branch updates only if configured, with the corresponding GitHub permission.
 4. Enable merging only after reviewing all gate, branch-protection and queue requirements. Real-host merging is untested.
 5. Repeat on one real repository at a time after practice succeeds.
+
+**Codex can read files outside its checkout,** and a worker with a `live` repository stops at every start until you decide about that. The reason stands in `sudo journalctl -u hail-worker@agent -n 50 --no-pager`. With the example of step 8 Codex is the fixer. Either give `fix` another agent, or, for a private repository only, accept it before you set `live`:
+
+```yaml
+repos:
+  octo-org/practice:
+    forge: main
+    mode: live
+    accept_agents_read_worker_files: [fix] # add resolve when Codex also resolves merge conflicts
+```
+
+With that, everything `hail-agent` can read, the sign-ins of all agents included, may end up in what Hail publishes in this repository. For a public repository no setting accepts it. [What an agent can read](runners.md#what-an-agent-can-read-outside-its-checkout) has the details.
 
 Each repository can have its own mode and commands. What it does not name comes from `defaults`:
 

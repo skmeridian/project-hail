@@ -710,7 +710,7 @@ describe("what the start check of the agent user refuses", () => {
     const off = (config: string | null) =>
       windowsInterop((file) => Promise.resolve(file === "/etc/wsl.conf" ? config : "disabled\n"));
     assert.equal(
-      await off("[boot]\r\nsystemd=true\r\n[Interop]\r\nEnabled = FALSE # off\r\n"),
+      await off("[boot]\r\nsystemd=true\r\n[Interop]\r\nEnabled = FALSE\r\n# on\r\n"),
       false,
     );
     for (const on of [
@@ -721,6 +721,10 @@ describe("what the start check of the agent user refuses", () => {
       "[interop]\nenabled=true\n",
       "[interop]\nenabled=false\nenabled=true\n",
       "[automount]\nenabled=false\n",
+      "[interop ]\nenabled=false\n",
+      "[interop]\nenabled=false # off\n",
+      '[interop]\nenabled="false"\n',
+      "[interop]\nappendWindowsPath=x\\\nenabled=false\n",
     ])
       assert.equal(await off(on), true, String(on));
     const unread = (file: string): Promise<string | null> =>
